@@ -15,10 +15,16 @@ local UIHooks = {}
 --   fam_glass_transformed  { glass_key, result, drink_id, alcohol, mode, pct }
 --   fam_glass_blessed      { glass_key, old_mult, new_mult }
 --   fam_glass_removed      { glass_key }
---   fam_cooldown_set       { skill_id, skill_name, unlock_round }
+--   fam_cooldown_set       { skill_id, skill_name, unlock_turn }
 --   fam_card_drawn         { skill_id, skill_name, rank, rank_label, hand_count, max_hand, uid }
 --   fam_turn_ended         { round, turn_seq, played_count, hand_count, max_hand }
--- Reserved stubs (Stage 2):
+-- Active (Step 2A):
+--   player_trick_used      { skill_id, skill_name, round, turn_seq, used_this_turn, total_used_this_turn }
+--   player_trick_canceled  { skill_id, skill_name, reason, total_used_this_turn }
+--   player_cooldown_set    { skill_id, skill_name, unlock_turn }
+--   player_card_sealed     { skill_id, skill_name, reason }
+--   player_card_unsealed   { skill_id, skill_name }
+-- Reserved stubs (Step 2B / 2C):
 --   turn_order_changed     { leader, round, turn_seq }
 --   glass_locked           { glass_key, owner }
 --   cheer_skipped_draw     { round, turn_seq, reason }

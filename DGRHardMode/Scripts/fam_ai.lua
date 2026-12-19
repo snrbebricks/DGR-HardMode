@@ -437,7 +437,17 @@ local function execute_card(card, sub, gph, fam, unselected)
     if id == S.HEAVEN_OR_HELL then
         local target = nil
         if defensive then
-            target = find_known_extreme(unselected, true) or pick_unknown_glass(unselected) or unselected[1]
+            local non_water = {}
+            for _, g in ipairs(unselected) do
+                local info = FamHand.get_known_glass(g)
+                if not info or not info.is_water then
+                    non_water[#non_water + 1] = g
+                end
+            end
+            if #non_water == 0 then
+                return false, "all unselected glasses are already known water"
+            end
+            target = find_known_extreme(non_water, true) or pick_unknown_glass(non_water) or non_water[1]
         else
             local candidates = {}
             for _, g in ipairs(unselected) do
@@ -686,11 +696,31 @@ local function score_card(card, unselected, fam_pct)
         if passive_off < 0 then return 20 end -- already protected by Demon's Liver
         return (fam_pct >= 0.25) and 66 or 48
     elseif id == S.HEAVEN_OR_HELL then
-        if fam_pct >= Config.FAM_DEFENSIVE_PCT then return 72 end
+        if fam_pct >= Config.FAM_DEFENSIVE_PCT then
+            local non_water_count = 0
+            for _, g in ipairs(unselected) do
+                local info = FamHand.get_known_glass(g)
+                if not info or not info.is_water then
+                    non_water_count = non_water_count + 1
+                end
+            end
+            if non_water_count == 0 then return -1 end
+            return 72
+        end
         return 55
     elseif id == S.DEMONS_BLESSING then
-        if fam_pct >= Config.FAM_DEFENSIVE_PCT and not known_water then
-            return 25
+        if fam_pct >= Config.FAM_DEFENSIVE_PCT then
+            if not known_water then
+                return -1 -- refuse blind self-bust near limit without a known water glass
+            end
+            local non_water_count = 0
+            for _, g in ipairs(unselected) do
+                local info = FamHand.get_known_glass(g)
+                if not info or not info.is_water then
+                    non_water_count = non_water_count + 1
+                end
+            end
+            if non_water_count == 0 then return -1 end
         end
         return known_strong and 68 or 48
     elseif id == S.BREAKTHROUGH then
@@ -1071,7 +1101,8 @@ function FamAI.init()
         return false
     end)
 
-    log("Stage 1 MVP initialized (Hard mode only, max hand=4, max 2 cards/turn, UIHooks stubs active).")
+    log(string.format("Stage 1 MVP initialized (Hard mode only, max hand=%d, max %d cards/turn, UIHooks stubs active).",
+        Config.FAM_MAX_HAND, Config.FAM_MAX_CARDS_PER_TURN))
 end
 
 return FamAI

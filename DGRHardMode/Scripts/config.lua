@@ -1,16 +1,19 @@
 -- DGR-HardMode configuration
 local Config = {
     MOD_NAME = "DGR-HardMode",
-    MOD_VERSION = "0.3.0-stage1",
+    MOD_VERSION = "0.6.2-step2a",
 
     -- Only apply gameplay difficulty changes on Hard difficulty (EBCS_Difficulty.Hard == 1).
     -- Dev console and diagnostics work regardless of difficulty.
     HARD_MODE_ONLY = true,
 
-    -- Stage 1 MVP: Fam plays 1-2 cards before selecting her glass (vanilla turn order).
+    -- Stage 1 MVP: Fam plays cards before selecting her glass (vanilla turn order).
     STAGE1_ENABLED = true,
+    -- Step 2A: Symmetric player-side restrictions (2-turn cooldowns, 3-trick cap, per-card limits, <=1 glass block).
+    PLAYER_RULES_ENABLED = true,
+    MAX_TRICKS_PER_TURN = 3,     -- Symmetric cap for both player and Fam
     FAM_MAX_HAND = 4,            -- Player limit (5) - 1 = 4 fixed cap
-    FAM_MAX_CARDS_PER_TURN = 2,  -- Stage 1 MVP cap (1-2 cards per turn)
+    FAM_MAX_CARDS_PER_TURN = 3,  -- Matches MAX_TRICKS_PER_TURN
     FAM_STARTING_HAND_COUNT = 2, -- Starting cards when entering Level 2+ match
     FAM_DEFENSIVE_PCT = 0.65,    -- >= 65% alcohol -> Fam prefers water / defensive plays
 
@@ -20,11 +23,12 @@ local Config = {
         [4] = 1, -- Demon's Blessing <= 1 per turn
     },
 
-    -- Strong cards that go on 1-round cooldown after being played (TZ v1.0 §2)
-    COOLDOWN_ROUNDS = {
-        [4] = 1, -- Demon's Blessing
-        [2] = 1, -- Double-Fist
-        [5] = 1, -- Bell of Confusion
+    -- Strong cards that go on 2-turn cooldown after being played (TZ v1.0 §2, revised from 1 round)
+    -- Formula: unlock_turn = turn_seq + cd + 1 (played T1 -> locked T2, T3 -> ready T4)
+    COOLDOWN_TURNS = {
+        [4] = 2, -- Demon's Blessing
+        [2] = 2, -- Double-Fist
+        [5] = 2, -- Bell of Confusion
     },
 
     -- Canonical SkillItemID mapping from live dump (dgr_live_dump.txt)

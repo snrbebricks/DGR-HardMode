@@ -8,7 +8,7 @@ local FamHand = {}
 
 -- Runtime state (reset per match)
 FamHand.cards = {}             -- array of { id = int, rank = int (1..4), uid = int }
-FamHand.cooldowns = {}         -- [skill_id] = earliest_round_playable (int)
+FamHand.cooldowns = {}         -- [skill_id] = earliest_turn_playable (int, vs turn_seq)
 FamHand.used_this_turn = {}    -- [skill_id] = count (int)
 FamHand.known_glasses = {}     -- [glass_fullname] = { drink_id, alcohol, mult, is_water, is_spiritus }
 FamHand.round_number = 0       -- Game round (changes after bust / new round)
@@ -196,12 +196,7 @@ function FamHand.on_new_round(round_num)
         FamHand.round_number = round_num
         FamHand.known_glasses = {}
         FamHand.used_this_turn = {}
-        for id, unlock_round in pairs(FamHand.cooldowns) do
-            if round_num >= unlock_round then
-                FamHand.cooldowns[id] = nil
-            end
-        end
-        log(string.format("Round %d started: cleared known_glasses, per-turn counters, expired cooldowns.", round_num))
+        log(string.format("Round %d started: cleared known_glasses and per-turn counters (cooldowns are turn-based).", round_num))
     end
 end
 
@@ -212,8 +207,16 @@ function FamHand.on_new_turn()
     FamHand.used_this_turn = {}
     FamHand.skip_fam_drink_this_turn = false
     FamHand.double_fist_reduce_mult_pending = nil
-    log(string.format("Turn #%d (Round %d) started: board shuffled, cleared known_glasses and per-turn limits.",
-        FamHand.turn_seq, FamHand.round_number))
+    local expired = {}
+    for id, unlock_turn in pairs(FamHand.cooldowns) do
+        if FamHand.turn_seq >= unlock_turn then
+            FamHand.cooldowns[id] = nil
+            expired[#expired + 1] = FamHand.skill_name(id)
+        end
+    end
+    local exp_str = (#expired > 0) and (" | expired cooldowns: " .. table.concat(expired, ", ")) or ""
+    log(string.format("Turn #%d (Round %d) started: board shuffled, cleared known_glasses and per-turn limits%s.",
+        FamHand.turn_seq, FamHand.round_number, exp_str))
     UIHooks.emit("fam_hand_updated", {
         cards = FamHand.cards,
         max_hand = Config.FAM_MAX_HAND,
@@ -343,6 +346,11 @@ function FamHand.draw_random_from_level(level)
     return FamHand.add_card(pick.id, pick.rank, false)
 end
 
+-- Pin last_level to current effective level so manual fam_give cards aren't wiped at Round 1 start
+function FamHand.pin_current_level()
+    FamHand.last_level = FamHand.get_effective_level()
+end
+
 -- Ensures Fam has her level-appropriate starting hand when entering Level 2+
 function FamHand.ensure_initialized_for_level()
     local lv = FamHand.get_effective_level()
@@ -387,15 +395,15 @@ function FamHand.mark_card_played(card)
     if not card then return end
     local id = card.id
     FamHand.used_this_turn[id] = (FamHand.used_this_turn[id] or 0) + 1
-    local cd = Config.COOLDOWN_ROUNDS[id]
+    local cd = Config.COOLDOWN_TURNS[id]
     if cd and cd > 0 then
-        FamHand.cooldowns[id] = FamHand.round_number + cd + 1
+        FamHand.cooldowns[id] = FamHand.turn_seq + cd + 1
         local sname = FamHand.skill_name(id)
-        log(string.format("%s put on cooldown until round %d.", sname, FamHand.cooldowns[id]))
+        log(string.format("%s put on cooldown until turn #%d (%d turn(s)).", sname, FamHand.cooldowns[id], cd))
         UIHooks.emit("fam_cooldown_set", {
             skill_id = id,
             skill_name = sname,
-            unlock_round = FamHand.cooldowns[id],
+            unlock_turn = FamHand.cooldowns[id],
         })
     end
 end
@@ -410,9 +418,9 @@ function FamHand.is_card_playable(card, fam_alcohol, unselected_glass_count)
         return false, string.format("alcohol %d < req %d", fam_alcohol, req)
     end
 
-    local unlock_round = FamHand.cooldowns[id]
-    if unlock_round and FamHand.round_number < unlock_round then
-        return false, string.format("cooldown until round %d", unlock_round)
+    local unlock_turn = FamHand.cooldowns[id]
+    if unlock_turn and FamHand.turn_seq < unlock_turn then
+        return false, string.format("cooldown until turn #%d", unlock_turn)
     end
 
     local limit = Config.PER_TURN_LIMITS[id]
@@ -489,7 +497,7 @@ function FamHand.format_summary()
             else
                 local req = FamHand.get_required_alcohol(c.id, c.rank)
                 local cd = FamHand.cooldowns[c.id]
-                local cd_str = (cd and FamHand.round_number < cd) and (" [CD until R" .. cd .. "]") or ""
+                local cd_str = (cd and FamHand.turn_seq < cd) and (" [CD until T#" .. cd .. "]") or ""
                 lines[#lines + 1] = string.format("  [%d] ID=%d %s (%s) reqAlc=%d%s",
                     i, c.id, FamHand.skill_name(c.id), FamHand.rank_label(c.rank), req, cd_str)
             end

@@ -8,6 +8,7 @@ local Helpers = require("helpers")
 local Diag = require("diag")
 local FamHand = require("fam_hand")
 local FamAI = require("fam_ai")
+local PlayerRules = require("player_rules")
 
 local DevConsole = {}
 local active_ar = nil
@@ -34,6 +35,11 @@ local HELP_LINES = {
     "  fam_force_lv <0|1-4>         - Override Fam progression level (0=real GameLevel)",
     "  fam_ai <0|1>                 - Enable/disable Stage 1 Fam AI",
     "  fam_ai_run                   - Manually trigger Fam AI turn right now",
+    "  player_rules                 - Show player cooldowns, per-turn counts & mod seals",
+    "  player_give <id> [rank]      - Add card to player hand (alias: pr_give, p_give; rank 1-4)",
+    "  pr_toggle <0|1>              - Enable/disable Step 2A player restrictions",
+    "  pr_reset                     - Reset player cooldowns, counters & clear mod seals",
+    "  pr_refresh                   - Re-evaluate and apply player card seals now",
     "  skill_effects                - Inspect actual SkillDataMap effect values",
     "  clear                        - Clear IPC log window",
     "  ui_lang <ru|en>              - Switch player-facing mod UI language",
@@ -249,8 +255,31 @@ local function cmd_coin(params)
         return
     end
     local ival = math.floor(val)
-    prog:SetCoin(ival)
-    out(string.format("Set coins = %d", ival))
+    local old_coin = tonumber(Helpers.safe_get(prog, function(o) return o:GetCoin() end)) or 0
+    local delta = ival - old_coin
+    local ok_add = pcall(function() prog:AddCoin(delta) end)
+    local after_coin = tonumber(Helpers.safe_get(prog, function(o) return o:GetCoin() end))
+    if not ok_add or after_coin ~= ival then
+        pcall(function() prog:SetCoin(ival) end)
+        after_coin = tonumber(Helpers.safe_get(prog, function(o) return o:GetCoin() end)) or ival
+    end
+    local sub = Helpers.get_main_game_subsystem()
+    local notified = false
+    if sub then
+        notified = pcall(function()
+            sub:OnCoinChangedForTrickCondition(old_coin, after_coin)
+        end)
+    end
+    pcall(function()
+        local actors = FindAllOf("BCS_SkillItemActor") or {}
+        for _, a in ipairs(actors) do
+            if Helpers.is_valid(a) then
+                pcall(function() a:HandleTrickUseConditionChanged() end)
+            end
+        end
+    end)
+    out(string.format("Set coins: %d -> %d (method=%s, notified=%s)",
+        old_coin, after_coin, ok_add and "AddCoin" or "SetCoin", tostring(notified)))
 end
 
 local function cmd_level(params)
@@ -344,7 +373,9 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
             for _, line in ipairs(FamAI.get_board_snapshot_lines("MANUAL")) do out(line) end
         elseif subcmd == "hooks" then
             FamAI.try_attach_bp_hooks()
+            PlayerRules.try_attach_bp_hooks()
             for _, line in ipairs(FamAI.get_hook_status()) do out(line) end
+            for _, line in ipairs(PlayerRules.get_hook_status()) do out(line) end
         elseif subcmd == "fam_hand" then
             for _, line in ipairs(FamHand.format_summary()) do out(line) end
         elseif subcmd == "fam_give" then
@@ -355,8 +386,10 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
             else
                 local ok_add, why = FamHand.add_card(math.floor(sid), math.floor(rk), true)
                 if ok_add then
-                    out(string.format("Gave Fam %s (%s). Hand=%d/%d",
-                        FamHand.skill_name(math.floor(sid)), FamHand.rank_label(math.floor(rk)), #FamHand.cards, Config.FAM_MAX_HAND))
+                    FamHand.pin_current_level()
+                    out(string.format("Gave Fam %s (%s). Hand=%d/%d (level=%d pinned)",
+                        FamHand.skill_name(math.floor(sid)), FamHand.rank_label(math.floor(rk)),
+                        #FamHand.cards, Config.FAM_MAX_HAND, FamHand.last_level))
                 else
                     out("ERR: " .. tostring(why))
                 end
@@ -389,6 +422,76 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
         elseif subcmd == "fam_ai_run" then
             local ok_run, res = FamAI.run_turn("manual", true)
             out(string.format("fam_ai_run -> ok=%s (%s)", tostring(ok_run), tostring(res)))
+        elseif subcmd == "player_rules" then
+            for _, line in ipairs(PlayerRules.format_summary()) do out(line) end
+        elseif subcmd == "player_give" or subcmd == "pr_give" or subcmd == "p_give" then
+            local sid = tonumber(sliced[2])
+            local rk_arg = tonumber(sliced[3])
+            if not sid then
+                out("ERR: Usage: player_give <skill_id> [rank 1-4]")
+            else
+                sid = math.floor(sid)
+                local prog = Helpers.get_progress_subsystem()
+                if not prog then
+                    out("ERR: PlayerProgressSubsystem not available.")
+                else
+                    local asset = FamHand.get_skill_asset(sid)
+                    if not Helpers.is_valid(asset) then
+                        local asset_path = string.format("/Game/Bacchus/Gameplay/MainGame/SkillItem/DA_SkillItemV2_%04d.DA_SkillItemV2_%04d", sid, sid)
+                        pcall(function() asset = StaticFindObject(asset_path) end)
+                        if not Helpers.is_valid(asset) then
+                            pcall(function() asset = LoadAsset(asset_path) end)
+                        end
+                    end
+                    if not Helpers.is_valid(asset) then
+                        out(string.format("ERR: SkillItemDataAsset for ID=%d not found.", sid))
+                    else
+                        local before_cnt = #Helpers.array_to_table(Helpers.safe_get(prog, "CurrentSkillItems"))
+                        local rank_note = ""
+                        if rk_arg then
+                            local clamped = math.max(1, math.min(4, math.floor(rk_arg)))
+                            local cur_r = Helpers.safe_get(prog, function(o) return o:GetSkillRank(sid) end)
+                            local lib = nil
+                            pcall(function() lib = StaticFindObject("/Script/Bacchus.Default__BCS_SkillLibrary") end)
+                            local max_r = lib and tonumber(Helpers.safe_get(lib, function(o) return o:GetMaxSkillRank() end))
+                            local target_r = (max_r == 3) and (clamped - 1) or clamped
+                            local ok_r = pcall(function() prog:SetSkillRank(sid, target_r) end)
+                            rank_note = string.format(" | rank %s->%s (max=%s, ok=%s)",
+                                tostring(cur_r), tostring(target_r), tostring(max_r), tostring(ok_r))
+                        end
+                        local ok_add, add_err = pcall(function()
+                            prog:AddCurrentSkillItemAllowOverLimit(asset)
+                        end)
+                        if ok_add then
+                            local after_cnt = #Helpers.array_to_table(Helpers.safe_get(prog, "CurrentSkillItems"))
+                            PlayerRules.refresh_seals("player_give")
+                            out(string.format("Gave Player %s (ID=%d) | hand=%d->%d%s",
+                                FamHand.skill_name(sid), sid, before_cnt, after_cnt, rank_note))
+                        else
+                            out(string.format("ERR: AddCurrentSkillItemAllowOverLimit failed: %s", tostring(add_err)))
+                        end
+                    end
+                end
+            end
+        elseif subcmd == "pr_toggle" then
+            local flag = sliced[2]
+            if flag == "1" or flag == "true" or flag == "on" then
+                Config.PLAYER_RULES_ENABLED = true
+                PlayerRules.refresh_seals("pr_toggle_on")
+                out("Step 2A PlayerRules ENABLED.")
+            elseif flag == "0" or flag == "false" or flag == "off" then
+                Config.PLAYER_RULES_ENABLED = false
+                PlayerRules.clear_mod_seals("pr_toggle_off")
+                out("Step 2A PlayerRules DISABLED (mod seals cleared).")
+            else
+                out(string.format("PLAYER_RULES_ENABLED=%s. Usage: pr_toggle <0|1>", tostring(Config.PLAYER_RULES_ENABLED)))
+            end
+        elseif subcmd == "pr_reset" then
+            PlayerRules.reset_match("console")
+            out("Reset player rules state and cleared mod seals.")
+        elseif subcmd == "pr_refresh" then
+            local ok_ref, res = PlayerRules.refresh_seals("console")
+            out(string.format("pr_refresh -> ok=%s (%s)", tostring(ok_ref), tostring(res)))
         elseif subcmd == "skill_effects" then
             for _, line in ipairs(FamAI.dump_skill_effects(true)) do out(line) end
         elseif subcmd == "clear" then
@@ -475,8 +578,9 @@ function DevConsole.init()
     pcall(os.remove, ipc_cmd_path)
     append_ipc_log(string.format("[DGR-HardMode v%s] Lua IPC bridge ready. Type 'help' or press buttons.", Config.MOD_VERSION))
 
-    -- Route FamAI / FamHand logs directly into DGRConsole live log
+    -- Route FamAI / FamHand / PlayerRules logs directly into DGRConsole live log
     FamAI.set_logger(DevConsole.log_external)
+    PlayerRules.set_logger(DevConsole.log_external)
 
     -- Poll IPC command queue every 80ms (non-blocking, game-thread safe)
     LoopAsync(80, function()
