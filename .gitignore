@@ -1,0 +1,12 @@
+# Debug outputs, dumps, logs, temporary artifacts
+debug/
+
+# OS / Editor noise
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+
+# Logs
+*.log
