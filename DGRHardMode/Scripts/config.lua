@@ -1,7 +1,7 @@
 -- DGR-HardMode configuration
 local Config = {
     MOD_NAME = "DGR-HardMode",
-    MOD_VERSION = "0.7.2-step2b",
+    MOD_VERSION = "0.8.2-step2c",
 
     -- Only apply gameplay difficulty changes on Hard difficulty (EBCS_Difficulty.Hard == 1).
     -- Dev console and diagnostics work regardless of difficulty.
@@ -13,6 +13,8 @@ local Config = {
     PLAYER_RULES_ENABLED = true,
     -- Step 2B: Symmetric alternating turns, glass locking, Bell mirror, empty-board Breakthrough Cheer skip.
     TURN_MANAGER_ENABLED = true,
+    -- Step 2C: Fam hand inspection (StatusCheck hooks) & custom cards skeleton (Bad Buzz / Adrenaline).
+    CUSTOM_CARDS_ENABLED = true,
     MAX_TRICKS_PER_TURN = 3,     -- Symmetric cap for both player and Fam
     FAM_MAX_HAND = 4,            -- Player limit (5) - 1 = 4 fixed cap
     FAM_MAX_CARDS_PER_TURN = 3,  -- Matches MAX_TRICKS_PER_TURN

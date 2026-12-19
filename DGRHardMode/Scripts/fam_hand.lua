@@ -115,10 +115,19 @@ function FamHand.get_skill_asset(skill_id)
             end
         end
     end)
-    if found then
-        skill_asset_cache[skill_id] = found
+    if not Helpers.is_valid(found) then
+        local asset_path = string.format("/Game/Bacchus/Gameplay/MainGame/SkillItem/DA_SkillItemV2_%04d.DA_SkillItemV2_%04d",
+            math.floor(tonumber(skill_id) or 0), math.floor(tonumber(skill_id) or 0))
+        pcall(function() found = StaticFindObject(asset_path) end)
+        if not Helpers.is_valid(found) then
+            pcall(function() found = LoadAsset(asset_path) end)
+        end
     end
-    return found
+    if Helpers.is_valid(found) then
+        skill_asset_cache[skill_id] = found
+        return found
+    end
+    return nil
 end
 
 function FamHand.get_drink_template(path)

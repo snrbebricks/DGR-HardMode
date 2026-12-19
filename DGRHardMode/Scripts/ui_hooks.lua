@@ -24,13 +24,15 @@ local UIHooks = {}
 --   player_cooldown_set    { skill_id, skill_name, unlock_turn }
 --   player_card_sealed     { skill_id, skill_name, reason }
 --   player_card_unsealed   { skill_id, skill_name }
--- Reserved stubs (Step 2B / 2C):
+-- Active (Step 2B):
 --   turn_order_changed     { leader, round, turn_seq }
 --   glass_locked           { glass_key, owner }
 --   cheer_skipped_draw     { round, turn_seq, reason }
---   fam_hand_opened        { reason, cards }
---   card_broken            { owner, skill_id, skill_name }
---   card_stolen            { from, to, skill_id, skill_name }
+-- Active (Step 2C):
+--   fam_hand_opened        { reason, cards, count, max_hand, passive_offset }
+--   fam_hand_closed        { reason }
+--   card_broken            { owner, slot, skill_id, skill_name, rank, rank_label }
+--   card_stolen            { from, to, wasted, slot, skill_id, skill_name, rank, rank_label, reason }
 
 local subscribers = {}
 local console_sink = nil

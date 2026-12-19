@@ -142,4 +142,33 @@ function Helpers.array_to_table(arr)
     return out
 end
 
+function Helpers.refresh_player_hand_ui(prog)
+    local notified = false
+    local synced = 0
+    if prog and Helpers.is_valid(prog) then
+        notified = pcall(function()
+            prog:NotifyCurrentSkillItemsRearranged()
+        end)
+        local hand = Helpers.array_to_table(Helpers.safe_get(prog, "CurrentSkillItems"))
+        pcall(function()
+            local widgets = FindAllOf("BCS_HandCardsWidget") or {}
+            for _, w in ipairs(widgets) do
+                if Helpers.is_valid(w) and not Helpers.safe_name(w):find("Default__", 1, true) then
+                    local ok_s = pcall(function() w:SyncHandCards(hand) end)
+                    if ok_s then synced = synced + 1 end
+                end
+            end
+        end)
+    end
+    pcall(function()
+        local actors = FindAllOf("BCS_SkillItemActor") or {}
+        for _, a in ipairs(actors) do
+            if Helpers.is_valid(a) then
+                pcall(function() a:HandleTrickUseConditionChanged() end)
+            end
+        end
+    end)
+    return notified, synced
+end
+
 return Helpers

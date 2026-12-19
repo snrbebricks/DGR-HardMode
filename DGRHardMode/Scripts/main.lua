@@ -7,6 +7,7 @@ local DevConsole = require("dev_console")
 local FamAI = require("fam_ai")
 local PlayerRules = require("player_rules")
 local TurnManager = require("turn_manager")
+local CustomCards = require("custom_cards")
 
 -- Detect player-facing UI language (for future custom cards/UI localization only)
 I18N.detect_language()
@@ -23,9 +24,13 @@ PlayerRules.init()
 -- Initialize Step 2B (alternating turns, glass locking, Bell mirror, empty-board Cheer skip)
 TurnManager.init()
 
+-- Initialize Step 2C (StatusCheck Fam hand hooks + Bad Buzz / Adrenaline console skeleton)
+CustomCards.init()
+
 ExecuteInGameThread(function()
     I18N.detect_language()
-    Helpers.log(string.format("[DGR-HardMode] Loaded v%s (UI lang: %s, HardOnly=%s, Stage1=%s, PlayerRules=%s, TurnMgr=%s).",
+    Helpers.log(string.format("[DGR-HardMode] Loaded v%s (UI lang: %s, HardOnly=%s, Stage1=%s, PlayerRules=%s, TurnMgr=%s, CustomCards=%s).",
         Config.MOD_VERSION, I18N.get_language(), tostring(Config.HARD_MODE_ONLY),
-        tostring(Config.STAGE1_ENABLED), tostring(Config.PLAYER_RULES_ENABLED), tostring(Config.TURN_MANAGER_ENABLED)))
+        tostring(Config.STAGE1_ENABLED), tostring(Config.PLAYER_RULES_ENABLED),
+        tostring(Config.TURN_MANAGER_ENABLED), tostring(Config.CUSTOM_CARDS_ENABLED)))
 end)

@@ -10,6 +10,7 @@ local FamHand = require("fam_hand")
 local FamAI = require("fam_ai")
 local PlayerRules = require("player_rules")
 local TurnManager = require("turn_manager")
+local CustomCards = require("custom_cards")
 
 local DevConsole = {}
 local active_ar = nil
@@ -44,6 +45,9 @@ local HELP_LINES = {
     "  turn_state                   - Show alternating turn order, leader & locked glasses",
     "  tm_toggle <0|1>              - Enable/disable Step 2B TurnManager",
     "  tm_force_leader <player|fam> - Force next turn leader for testing",
+    "  play_badbuzz [rank 1-4]      - Play Bad Buzz analog (break 1 random Fam card + Heavy Drunk)",
+    "  play_adrenaline [slot]       - Play Adrenaline (steal chosen Fam card; wasted if empty)",
+    "  fam_inspect                  - Trigger Fam hand inspect panel & UIHooks event",
     "  skill_effects                - Inspect actual SkillDataMap effect values",
     "  clear                        - Clear IPC log window",
     "  ui_lang <ru|en>              - Switch player-facing mod UI language",
@@ -382,6 +386,7 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
             for _, line in ipairs(FamAI.get_hook_status()) do out(line) end
             for _, line in ipairs(PlayerRules.get_hook_status()) do out(line) end
             for _, line in ipairs(TurnManager.get_hook_status()) do out(line) end
+            for _, line in ipairs(CustomCards.get_hook_status()) do out(line) end
         elseif subcmd == "fam_hand" then
             for _, line in ipairs(FamHand.format_summary()) do out(line) end
         elseif subcmd == "fam_give" then
@@ -453,26 +458,34 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
                         out(string.format("ERR: SkillItemDataAsset for ID=%d not found.", sid))
                     else
                         local before_cnt = #Helpers.array_to_table(Helpers.safe_get(prog, "CurrentSkillItems"))
+                        local lib = nil
+                        pcall(function() lib = StaticFindObject("/Script/Bacchus.Default__BCS_SkillDataFunctionLibrary") end)
                         local rank_note = ""
                         if rk_arg then
                             local clamped = math.max(1, math.min(4, math.floor(rk_arg)))
                             local cur_r = Helpers.safe_get(prog, function(o) return o:GetSkillRank(sid) end)
-                            local lib = nil
-                            pcall(function() lib = StaticFindObject("/Script/Bacchus.Default__BCS_SkillLibrary") end)
                             local max_r = lib and tonumber(Helpers.safe_get(lib, function(o) return o:GetMaxSkillRank() end))
-                            local target_r = (max_r == 3) and (clamped - 1) or clamped
+                            -- RankDataMap and SetSkillRank are 0-based (0=Lv.1, 1=Lv.2, 2=Lv.3, 3=MAX)
+                            local target_r = (max_r == 4) and clamped or (clamped - 1)
                             local ok_r = pcall(function() prog:SetSkillRank(sid, target_r) end)
-                            rank_note = string.format(" | rank %s->%s (max=%s, ok=%s)",
-                                tostring(cur_r), tostring(target_r), tostring(max_r), tostring(ok_r))
+                            local after_r = Helpers.safe_get(prog, function(o) return o:GetSkillRank(sid) end)
+                            local sub = Helpers.get_main_game_subsystem()
+                            local eff_r = lib and Helpers.safe_get(lib, function(o) return o:GetEffectiveTrickRank(sub or prog, asset) end)
+                            local eff_req = lib and Helpers.safe_get(lib, function(o) return o:GetEffectiveTrickRequiredAlcohol(sub or prog, asset) end)
+                            rank_note = string.format(" | rank %s->%s (saved=%s, eff=%s, reqAlc=%s, max=%s, ok=%s)",
+                                tostring(cur_r), tostring(target_r), tostring(after_r),
+                                tostring(eff_r), tostring(eff_req), tostring(max_r), tostring(ok_r))
                         end
                         local ok_add, add_err = pcall(function()
                             prog:AddCurrentSkillItemAllowOverLimit(asset)
                         end)
                         if ok_add then
                             local after_cnt = #Helpers.array_to_table(Helpers.safe_get(prog, "CurrentSkillItems"))
+                            local notified, synced = Helpers.refresh_player_hand_ui(prog)
                             PlayerRules.refresh_seals("player_give")
-                            out(string.format("Gave Player %s (ID=%d) | hand=%d->%d%s",
-                                FamHand.skill_name(sid), sid, before_cnt, after_cnt, rank_note))
+                            out(string.format("Gave Player %s (ID=%d) | hand=%d->%d | ui(notified=%s, synced=%d)%s",
+                                FamHand.skill_name(sid), sid, before_cnt, after_cnt,
+                                tostring(notified), synced, rank_note))
                         else
                             out(string.format("ERR: AddCurrentSkillItemAllowOverLimit failed: %s", tostring(add_err)))
                         end
@@ -522,6 +535,14 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
             else
                 out("ERR: Usage: tm_force_leader <player|fam>")
             end
+        elseif subcmd == "play_badbuzz" or subcmd == "badbuzz" then
+            local ok_bb, res = CustomCards.play_badbuzz(sliced[2])
+            out((ok_bb and "OK: " or "ERR: ") .. tostring(res))
+        elseif subcmd == "play_adrenaline" or subcmd == "adrenaline" then
+            local ok_ad, res = CustomCards.play_adrenaline(sliced[2])
+            out((ok_ad and "OK: " or "ERR: ") .. tostring(res))
+        elseif subcmd == "fam_inspect" then
+            CustomCards.open_fam_hand("console_inspect", true)
         elseif subcmd == "skill_effects" then
             for _, line in ipairs(FamAI.dump_skill_effects(true)) do out(line) end
         elseif subcmd == "clear" then
@@ -608,10 +629,11 @@ function DevConsole.init()
     pcall(os.remove, ipc_cmd_path)
     append_ipc_log(string.format("[DGR-HardMode v%s] Lua IPC bridge ready. Type 'help' or press buttons.", Config.MOD_VERSION))
 
-    -- Route FamAI / FamHand / PlayerRules / TurnManager logs directly into DGRConsole live log
+    -- Route FamAI / FamHand / PlayerRules / TurnManager / CustomCards logs directly into DGRConsole live log
     FamAI.set_logger(DevConsole.log_external)
     PlayerRules.set_logger(DevConsole.log_external)
     TurnManager.set_logger(DevConsole.log_external)
+    CustomCards.set_logger(DevConsole.log_external)
 
     -- Poll IPC command queue every 80ms (non-blocking, game-thread safe)
     LoopAsync(80, function()
