@@ -9,6 +9,7 @@ local Diag = require("diag")
 local FamHand = require("fam_hand")
 local FamAI = require("fam_ai")
 local PlayerRules = require("player_rules")
+local TurnManager = require("turn_manager")
 
 local DevConsole = {}
 local active_ar = nil
@@ -40,6 +41,9 @@ local HELP_LINES = {
     "  pr_toggle <0|1>              - Enable/disable Step 2A player restrictions",
     "  pr_reset                     - Reset player cooldowns, counters & clear mod seals",
     "  pr_refresh                   - Re-evaluate and apply player card seals now",
+    "  turn_state                   - Show alternating turn order, leader & locked glasses",
+    "  tm_toggle <0|1>              - Enable/disable Step 2B TurnManager",
+    "  tm_force_leader <player|fam> - Force next turn leader for testing",
     "  skill_effects                - Inspect actual SkillDataMap effect values",
     "  clear                        - Clear IPC log window",
     "  ui_lang <ru|en>              - Switch player-facing mod UI language",
@@ -374,8 +378,10 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
         elseif subcmd == "hooks" then
             FamAI.try_attach_bp_hooks()
             PlayerRules.try_attach_bp_hooks()
+            TurnManager.try_attach_bp_hooks()
             for _, line in ipairs(FamAI.get_hook_status()) do out(line) end
             for _, line in ipairs(PlayerRules.get_hook_status()) do out(line) end
+            for _, line in ipairs(TurnManager.get_hook_status()) do out(line) end
         elseif subcmd == "fam_hand" then
             for _, line in ipairs(FamHand.format_summary()) do out(line) end
         elseif subcmd == "fam_give" then
@@ -492,6 +498,30 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
         elseif subcmd == "pr_refresh" then
             local ok_ref, res = PlayerRules.refresh_seals("console")
             out(string.format("pr_refresh -> ok=%s (%s)", tostring(ok_ref), tostring(res)))
+        elseif subcmd == "turn_state" then
+            for _, line in ipairs(TurnManager.format_summary()) do out(line) end
+        elseif subcmd == "tm_toggle" then
+            local flag = sliced[2]
+            if flag == "1" or flag == "true" or flag == "on" then
+                Config.TURN_MANAGER_ENABLED = true
+                out("Step 2B TurnManager ENABLED.")
+            elseif flag == "0" or flag == "false" or flag == "off" then
+                Config.TURN_MANAGER_ENABLED = false
+                out("Step 2B TurnManager DISABLED.")
+            else
+                out(string.format("TURN_MANAGER_ENABLED=%s. Usage: tm_toggle <0|1>", tostring(Config.TURN_MANAGER_ENABLED)))
+            end
+        elseif subcmd == "tm_force_leader" then
+            local who = string.lower(tostring(sliced[2] or ""))
+            if who == "player" or who == "p" then
+                TurnManager.forced_next_leader = "player"
+                out("Next turn leader forced to PLAYER.")
+            elseif who == "fam" or who == "f" or who == "bartender" then
+                TurnManager.forced_next_leader = "fam"
+                out("Next turn leader forced to FAM.")
+            else
+                out("ERR: Usage: tm_force_leader <player|fam>")
+            end
         elseif subcmd == "skill_effects" then
             for _, line in ipairs(FamAI.dump_skill_effects(true)) do out(line) end
         elseif subcmd == "clear" then
@@ -578,9 +608,10 @@ function DevConsole.init()
     pcall(os.remove, ipc_cmd_path)
     append_ipc_log(string.format("[DGR-HardMode v%s] Lua IPC bridge ready. Type 'help' or press buttons.", Config.MOD_VERSION))
 
-    -- Route FamAI / FamHand / PlayerRules logs directly into DGRConsole live log
+    -- Route FamAI / FamHand / PlayerRules / TurnManager logs directly into DGRConsole live log
     FamAI.set_logger(DevConsole.log_external)
     PlayerRules.set_logger(DevConsole.log_external)
+    TurnManager.set_logger(DevConsole.log_external)
 
     -- Poll IPC command queue every 80ms (non-blocking, game-thread safe)
     LoopAsync(80, function()

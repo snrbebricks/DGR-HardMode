@@ -24,6 +24,7 @@ PlayerRules.last_notify_sig = ""
 PlayerRules.last_notify_time = -1.0
 
 local logger_fn = nil
+local glass_locked_fn = nil
 local hooked = {}
 local bp_hook_targets = {}
 local initialized = false
@@ -32,6 +33,10 @@ local all_bp_hooked = false
 
 function PlayerRules.set_logger(fn)
     logger_fn = fn
+end
+
+function PlayerRules.set_glass_locked_fn(fn)
+    glass_locked_fn = fn
 end
 
 local function log(msg)
@@ -73,7 +78,8 @@ local function get_unselected_glass_count(sub)
         if Helpers.is_valid(g) then
             total = total + 1
             local sel = Helpers.safe_get(g, "SelectedBy")
-            if not Helpers.is_valid(sel) then
+            local locked = glass_locked_fn and glass_locked_fn(g) or false
+            if not Helpers.is_valid(sel) and not locked then
                 unselected = unselected + 1
             end
         end
@@ -265,12 +271,18 @@ function PlayerRules.refresh_seals(reason)
                 PlayerRules.sealed_by_mod[key].reason = block_reason
             end
         else
-            if PlayerRules.sealed_by_mod[key] then
-                if cur_sealed then
-                    to_unseal[#to_unseal + 1] = item
-                    unsealed_meta[#unsealed_meta + 1] = { key = key, id = id }
+            local mod_entry = PlayerRules.sealed_by_mod[key]
+            if mod_entry then
+                -- Don't drop a <=1-glass seal during a transient total==0 UI frame
+                if unselected_cnt == nil and mod_entry.reason == "blocked at <=1 unselected glass" then
+                    -- keep sealed until board count is visible again
+                else
+                    if cur_sealed then
+                        to_unseal[#to_unseal + 1] = item
+                        unsealed_meta[#unsealed_meta + 1] = { key = key, id = id }
+                    end
+                    PlayerRules.sealed_by_mod[key] = nil
                 end
-                PlayerRules.sealed_by_mod[key] = nil
             end
         end
     end
@@ -305,8 +317,9 @@ function PlayerRules.refresh_seals(reason)
         local ok, mode = apply_seal_batch(sub, to_unseal, false)
         if ok then
             for _, m in ipairs(unsealed_meta) do
-                log(string.format("UNSEAL %s (ID=%d) [%s] (mode=%s)",
-                    skill_name(m.id), m.id, tostring(reason), mode))
+                log(string.format("UNSEAL %s (ID=%d) [%s] (mode=%s, freeGlasses=%s/%d)",
+                    skill_name(m.id), m.id, tostring(reason), mode,
+                    tostring(unselected_cnt), total_cnt))
                 UIHooks.emit("player_card_unsealed", {
                     skill_id = m.id,
                     skill_name = skill_name(m.id),

@@ -18,9 +18,12 @@ FamHand.last_draw_time = -1.0  -- Guard: debounce duplicate OnBartenderDrinked s
 FamHand.last_level = 0
 FamHand.next_uid = 1
 
--- Per-turn effect flags for Stage 1 exact vanilla mirroring
+-- Per-turn effect flags for exact vanilla mirroring & Step 2B turn coordination
 FamHand.skip_fam_drink_this_turn = false
+FamHand.skipped_drink_turn_seq = -1
 FamHand.double_fist_reduce_mult_pending = nil -- nil or multiplier (e.g. 0.5)
+FamHand.double_fist_active_this_turn = false
+FamHand.bell_applied_this_turn = false
 
 -- Testing override: 0 = use real GameLevel, 1..4 = emulate specific Fam progression level
 FamHand.forced_level = 0
@@ -180,7 +183,10 @@ function FamHand.reset_match()
     FamHand.last_draw_time = -1.0
     FamHand.last_level = 0
     FamHand.skip_fam_drink_this_turn = false
+    FamHand.skipped_drink_turn_seq = -1
     FamHand.double_fist_reduce_mult_pending = nil
+    FamHand.double_fist_active_this_turn = false
+    FamHand.bell_applied_this_turn = false
     log("Match state reset.")
     UIHooks.emit("fam_hand_updated", {
         cards = FamHand.cards,
@@ -206,7 +212,10 @@ function FamHand.on_new_turn()
     FamHand.known_glasses = {} -- Honest memory resets every shuffle!
     FamHand.used_this_turn = {}
     FamHand.skip_fam_drink_this_turn = false
+    FamHand.skipped_drink_turn_seq = -1
     FamHand.double_fist_reduce_mult_pending = nil
+    FamHand.double_fist_active_this_turn = false
+    FamHand.bell_applied_this_turn = false
     local expired = {}
     for id, unlock_turn in pairs(FamHand.cooldowns) do
         if FamHand.turn_seq >= unlock_turn then
@@ -433,7 +442,7 @@ function FamHand.is_card_playable(card, fam_alcohol, unselected_glass_count)
         if id == S.DOUBLE_FIST or id == S.BELL_OF_CONFUSION then
             return false, "blocked at 1 remaining glass"
         end
-        if id == S.BREAKTHROUGH then
+        if id == S.BREAKTHROUGH and not Config.TURN_MANAGER_ENABLED then
             return false, "MVP guard: won't break last remaining glass"
         end
     end

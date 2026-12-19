@@ -23,6 +23,8 @@ FamAI.double_fist_reduce_mult = { 1.0, 0.5, 0.5, 0.5 }
 -- Breakthrough AddDrawCard chance & count of Check(ID=1) per rank (synced via skill_effects)
 FamAI.breakthrough_draw_pct = { 0, 50, 100, 100 }
 FamAI.breakthrough_draw_count = { 0, 1, 1, 2 }
+-- Bell of Confusion SelectGlassTwice_Fam chance per rank (synced via skill_effects)
+FamAI.bell_twice_pct = { 50, 70, 90, 100 }
 FamAI.params_synced = false
 
 -- Track last known alcohol for clear delta logging in console
@@ -333,6 +335,12 @@ function FamAI.dump_skill_effects(also_sync)
                                                     end
                                                     synced_notes[#synced_notes + 1] = string.format("BreakDraw[Lv.%d]=%s%%x%s",
                                                         lv, tostring(cap.RandomPercent), tostring(cap.AddSkillsCount or 1))
+                                                elseif id == Config.SKILL_IDS.BELL_OF_CONFUSION and cap.class_name:find("SelectGlassTwice_Fam", 1, true) then
+                                                    if tonumber(cap.RandomPercent) then
+                                                        FamAI.bell_twice_pct[lv] = tonumber(cap.RandomPercent)
+                                                    end
+                                                    synced_notes[#synced_notes + 1] = string.format("Bell[Lv.%d]=%s%%",
+                                                        lv, tostring(cap.RandomPercent))
                                                 end
                                             end
                                         end
@@ -399,7 +407,8 @@ local function find_known_extreme(glasses, want_highest)
 end
 
 -- Execute card effect on the live game state
-local function execute_card(card, sub, gph, fam, unselected)
+local function execute_card(card, sub, gph, fam, unselected, opts)
+    opts = opts or {}
     ensure_params_synced()
     local S = Config.SKILL_IDS
     local id = card.id
@@ -558,7 +567,9 @@ local function execute_card(card, sub, gph, fam, unselected)
 
     -- 5. Breakthrough: remove 1 unselected glass + SKIP Fam's drink this turn + vanilla bonus Check(ID=1) draw
     if id == S.BREAKTHROUGH then
-        if #unselected <= 1 then return false, "MVP guard: last remaining glass" end
+        if #unselected <= 1 and not Config.TURN_MANAGER_ENABLED then
+            return false, "MVP guard: last remaining glass"
+        end
         local target = nil
         if defensive then
             target = find_known_extreme(unselected, true)
@@ -631,6 +642,7 @@ local function execute_card(card, sub, gph, fam, unselected)
                 lib:GiveAbilityAndActivateOnceOnDirector(sub, ga_cls, {})
             end)
             if ok_act then
+                FamHand.double_fist_active_this_turn = true
                 local red_pct = FamAI.double_fist_reduce_pct[card.rank] or 0
                 local red_mult = FamAI.double_fist_reduce_mult[card.rank] or 0.5
                 local red_note = "no reduction"
@@ -657,16 +669,62 @@ local function execute_card(card, sub, gph, fam, unselected)
         return false, "native ability class unavailable"
     end
 
-    -- 7. Bell of Confusion: Stage 2 (player already picked before Fam in vanilla Stage 1 order)
+    -- 7. Bell of Confusion: mirror onto Player when Fam leads (Step 2B)
     if id == S.BELL_OF_CONFUSION then
-        return false, "Stage 2 only (player already selected glass in vanilla Stage 1 order)"
+        if not opts.is_leader then
+            return false, "Step 2B: only usable when Fam leads (before player selects)"
+        end
+        if #unselected <= 1 then
+            return false, "blocked at 1 remaining glass"
+        end
+        if FamHand.bell_applied_this_turn then
+            return false, "Bell already used this turn"
+        end
+        local chance = FamAI.bell_twice_pct[card.rank] or 50
+        local roll = math.random(1, 100)
+        if roll > chance then
+            log(string.format("PLAY %s (%s) -> MISSED (rolled %d > %d%%)", sname, rlbl, roll, chance))
+            UIHooks.emit("fam_card_played", {
+                skill_id = id, skill_name = sname, rank = card.rank, rank_label = rlbl,
+                target = "Player", detail = string.format("MISSED (%d > %d%%)", roll, chance),
+            })
+            return true
+        end
+
+        local ga_cls = nil
+        pcall(function()
+            ga_cls = StaticFindObject("/Game/Bacchus/Gameplay/MainGame/SkillItem/Skill/Ability/GA_SkillEffect_SelectGlassTwice.GA_SkillEffect_SelectGlassTwice_C")
+        end)
+        local lib = nil
+        pcall(function()
+            lib = StaticFindObject("/Script/Bacchus.Default__BCS_AbilitySystemFunctionLibrary")
+        end)
+        if Helpers.is_valid(ga_cls) and Helpers.is_valid(lib) then
+            local ok_act, act_err = pcall(function()
+                lib:GiveAbilityAndActivateOnceOnDirector(sub, ga_cls, {})
+            end)
+            if ok_act then
+                FamHand.bell_applied_this_turn = true
+                log(string.format("PLAY %s (%s) -> HIT! (%d <= %d%%) Triggered GA_SkillEffect_SelectGlassTwice_C on Player!",
+                    sname, rlbl, roll, chance))
+                UIHooks.emit("fam_card_played", {
+                    skill_id = id, skill_name = sname, rank = card.rank, rank_label = rlbl,
+                    target = "Player", detail = string.format("SelectGlassTwice (%d <= %d%%)", roll, chance),
+                })
+                return true
+            end
+            return false, "GiveAbilityAndActivateOnceOnDirector(Player) failed: " .. tostring(act_err)
+        end
+        log(string.format("PLAY %s (%s) -> skipped (GA_SkillEffect_SelectGlassTwice_C not loaded)", sname, rlbl))
+        return false, "native player ability class unavailable"
     end
 
     return false, "unhandled skill id " .. tostring(id)
 end
 
 -- Simple honest Utility score for each playable card
-local function score_card(card, unselected, fam_pct)
+local function score_card(card, unselected, fam_pct, opts)
+    opts = opts or {}
     local S = Config.SKILL_IDS
     local id = card.id
     local unknown_count = 0
@@ -724,25 +782,38 @@ local function score_card(card, unselected, fam_pct)
         end
         return known_strong and 68 or 48
     elseif id == S.BREAKTHROUGH then
-        if #unselected <= 1 then return -1 end
+        if #unselected <= 1 then
+            if Config.TURN_MANAGER_ENABLED and fam_pct >= 0.80 then
+                return 74 -- emergency empty-board skip!
+            end
+            return -1
+        end
         if fam_pct >= Config.FAM_DEFENSIVE_PCT and known_strong then return 78 end
         if fam_pct >= 0.80 then return 74 end -- emergency drink skip!
         if known_water and fam_pct < 0.40 then return 52 end
         return 25
     elseif id == S.DOUBLE_FIST then
         if #unselected <= 1 then return -1 end
+        if opts.is_leader and (FamHand.bell_applied_this_turn or #unselected <= 2) then
+            return -1 -- keep enough free glasses for the second player
+        end
         if fam_pct >= 0.70 and not known_safe then
             return -1 -- don't blind-suicide with 2 glasses near limit
         end
         return 58
     elseif id == S.BELL_OF_CONFUSION then
-        return -1
+        if not opts.is_leader then return -1 end
+        if #unselected <= 1 or FamHand.bell_applied_this_turn or FamHand.double_fist_active_this_turn then
+            return -1
+        end
+        return 64
     end
     return -1
 end
 
 -- Core turn entry point (called right before Fam selects her glass)
-function FamAI.run_turn(reason, ignore_difficulty)
+function FamAI.run_turn(reason, ignore_difficulty, opts)
+    opts = opts or {}
     if not ignore_difficulty then
         local ok, why = is_allowed_now()
         if not ok then
@@ -794,7 +865,12 @@ function FamAI.run_turn(reason, ignore_difficulty)
     local played = 0
     for _ = 1, Config.FAM_MAX_CARDS_PER_TURN do
         all_glasses = get_board_glasses()
-        local unselected = split_glasses(all_glasses)
+        local unselected
+        if opts.filter_free_fn then
+            unselected = opts.filter_free_fn(all_glasses)
+        else
+            unselected = split_glasses(all_glasses)
+        end
         if #unselected == 0 then break end
 
         alc_cur = tonumber(Helpers.safe_get(st, "AlcoholCurrent")) or 0
@@ -805,7 +881,7 @@ function FamAI.run_turn(reason, ignore_difficulty)
         for i, card in ipairs(FamHand.cards) do
             local playable = FamHand.is_card_playable(card, alc_cur, #unselected)
             if playable then
-                local sc = score_card(card, unselected, fam_pct)
+                local sc = score_card(card, unselected, fam_pct, opts)
                 if sc > best_score then
                     best_score = sc
                     best_idx = i
@@ -818,7 +894,7 @@ function FamAI.run_turn(reason, ignore_difficulty)
         end
 
         local chosen = FamHand.cards[best_idx]
-        local ok_exec, exec_err = execute_card(chosen, sub, gph, fam, unselected)
+        local ok_exec, exec_err = execute_card(chosen, sub, gph, fam, unselected, opts)
         if ok_exec then
             FamHand.remove_card_at(best_idx)
             FamHand.mark_card_played(chosen)
@@ -948,6 +1024,9 @@ function FamAI.init()
                 -- Apply Stage 1 Fam drink modifiers (Breakthrough skip, Double-Fist reduce, Demon's Liver / Heavy Drunk)
                 local skipped_drink = FamHand.skip_fam_drink_this_turn
                 FamHand.skip_fam_drink_this_turn = false
+                if skipped_drink then
+                    FamHand.skipped_drink_turn_seq = FamHand.turn_seq
+                end
                 local df_mult = FamHand.double_fist_reduce_mult_pending
                 FamHand.double_fist_reduce_mult_pending = nil
 
