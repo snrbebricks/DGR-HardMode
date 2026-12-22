@@ -691,43 +691,56 @@ function HudUI.get_status_lines()
     }
 end
 
-local function ensure_bell_media()
+local function teardown_bell_media()
+    if bell_sound_comp and Helpers.is_valid(bell_sound_comp) then
+        pcall(function() bell_sound_comp:Stop() end)
+        pcall(function() bell_sound_comp:SetMediaPlayer(nil) end)
+        pcall(function() bell_sound_comp:K2_DestroyComponent(bell_sound_comp) end)
+    end
+    if bell_media_player and Helpers.is_valid(bell_media_player) then
+        pcall(function() bell_media_player:Close() end)
+    end
+    bell_sound_comp = nil
+    bell_media_player = nil
+end
+
+local function create_fresh_bell_media()
+    -- Recreate both UMediaPlayer and UMediaSoundComponent on every chime so WmfMedia
+    -- never gets stuck with a stale EOF / sample queue on the 2nd+ trigger in a round.
+    teardown_bell_media()
+
     local pc = Helpers.get_player_controller()
     if not pc then return false, "PlayerController unavailable" end
 
-    if not (bell_media_player and Helpers.is_valid(bell_media_player)) then
-        local mp_cls = StaticFindObject("/Script/MediaAssets.MediaPlayer")
-        if not Helpers.is_valid(mp_cls) then return false, "MediaPlayer class missing" end
-        bell_media_player = StaticConstructObject(mp_cls, pc)
-        if not Helpers.is_valid(bell_media_player) then
-            return false, "StaticConstructObject(MediaPlayer) failed"
-        end
+    local mp_cls = StaticFindObject("/Script/MediaAssets.MediaPlayer")
+    if not Helpers.is_valid(mp_cls) then return false, "MediaPlayer class missing" end
+    local mp = StaticConstructObject(mp_cls, pc)
+    if not Helpers.is_valid(mp) then
+        return false, "StaticConstructObject(MediaPlayer) failed"
     end
 
-    if not (bell_sound_comp and Helpers.is_valid(bell_sound_comp)) then
-        local msc_cls = StaticFindObject("/Script/MediaAssets.MediaSoundComponent")
-        if not Helpers.is_valid(msc_cls) then return false, "MediaSoundComponent class missing" end
-        local id_tf = {
-            Rotation = { X = 0.0, Y = 0.0, Z = 0.0, W = 1.0 },
-            Translation = { X = 0.0, Y = 0.0, Z = 0.0 },
-            Scale3D = { X = 1.0, Y = 1.0, Z = 1.0 },
-        }
-        local ok_c, comp = pcall(function()
-            return pc:AddComponentByClass(msc_cls, false, id_tf, false)
-        end)
-        if not ok_c or not Helpers.is_valid(comp) then
-            return false, "AddComponentByClass(MediaSoundComponent) failed: " .. tostring(comp)
-        end
-        bell_sound_comp = comp
-        pcall(function() bell_sound_comp.bAutoDestroy = false end)
-        pcall(function() bell_sound_comp.bAllowSpatialization = false end)
-        pcall(function() bell_sound_comp.bIsUISound = true end)
-        pcall(function() bell_sound_comp.Channels = 1 end) -- EMediaSoundChannels::Stereo
-        pcall(function() bell_sound_comp:SetVolumeMultiplier(1.0) end)
-        pcall(function() bell_sound_comp:SetMediaPlayer(bell_media_player) end)
-        pcall(function() bell_sound_comp:Start() end)
-        log("Attached UMediaSoundComponent to PlayerController for Bell audio.")
+    local msc_cls = StaticFindObject("/Script/MediaAssets.MediaSoundComponent")
+    if not Helpers.is_valid(msc_cls) then return false, "MediaSoundComponent class missing" end
+    local id_tf = {
+        Rotation = { X = 0.0, Y = 0.0, Z = 0.0, W = 1.0 },
+        Translation = { X = 0.0, Y = 0.0, Z = 0.0 },
+        Scale3D = { X = 1.0, Y = 1.0, Z = 1.0 },
+    }
+    local ok_c, comp = pcall(function()
+        return pc:AddComponentByClass(msc_cls, false, id_tf, false)
+    end)
+    if not ok_c or not Helpers.is_valid(comp) then
+        return false, "AddComponentByClass(MediaSoundComponent) failed: " .. tostring(comp)
     end
+
+    bell_media_player = mp
+    bell_sound_comp = comp
+    pcall(function() bell_sound_comp.bAutoDestroy = false end)
+    pcall(function() bell_sound_comp.bAllowSpatialization = false end)
+    pcall(function() bell_sound_comp.bIsUISound = true end)
+    pcall(function() bell_sound_comp.Channels = 1 end) -- EMediaSoundChannels::Stereo
+    pcall(function() bell_sound_comp:SetVolumeMultiplier(1.0) end)
+    pcall(function() bell_sound_comp:SetMediaPlayer(bell_media_player) end)
     return true, nil
 end
 
@@ -740,12 +753,8 @@ local function play_bell_chime()
     local win_path = wav_path:gsub("/", "\\")
     local file_url = "file:///" .. wav_path:gsub("\\", "/"):gsub(" ", "%%20")
     local ok_mp, err_mp = pcall(function()
-        local ok_init, init_err = ensure_bell_media()
+        local ok_init, init_err = create_fresh_bell_media()
         if not ok_init then error(init_err) end
-        pcall(function() bell_sound_comp:SetMediaPlayer(bell_media_player) end)
-        pcall(function() bell_sound_comp:SetVolumeMultiplier(1.0) end)
-        pcall(function() bell_sound_comp:Start() end)
-        pcall(function() bell_media_player:Close() end)
         -- Route audio through UMediaSoundComponent -> UE5 AudioMixer (same path as ABP_TitleMediaSound_C)
         pcall(function() bell_media_player.NativeAudioOut = false end)
         pcall(function() bell_media_player.PlayOnOpen = true end)
@@ -753,11 +762,12 @@ local function play_bell_chime()
         pcall(function() bell_media_player:SetNativeVolume(1.0) end)
         local ok_open = false
         pcall(function() ok_open = bell_media_player:OpenFile(win_path) end)
+        pcall(function() bell_sound_comp:Start() end)
         local can_url = nil
         pcall(function() can_url = bell_media_player:CanPlayUrl(file_url) end)
-        log(string.format("MediaBell OpenFile=%s CanPlayUrl=%s path=%s",
+        log(string.format("MediaBell [fresh] OpenFile=%s CanPlayUrl=%s path=%s",
             tostring(ok_open), tostring(can_url), win_path))
-        -- Backup: if OpenFile didn't start asynchronously or returned false, try OpenSource(UFileMediaSource)
+        -- Backup: if OpenFile returned false, try OpenSource(UFileMediaSource)
         if ok_open == false then
             local fms_cls = StaticFindObject("/Script/MediaAssets.FileMediaSource")
             if Helpers.is_valid(fms_cls) then
@@ -776,25 +786,27 @@ local function play_bell_chime()
         return
     end
 
+    local this_mp = bell_media_player
+    local this_sc = bell_sound_comp
     -- Pure GameThread diagnostic & explicit Play() nudge (never blocks or spoilers UI)
     ExecuteInGameThreadWithDelay(250, function()
-        if not (bell_media_player and Helpers.is_valid(bell_media_player)) then return end
+        if this_mp ~= bell_media_player or not (this_mp and Helpers.is_valid(this_mp)) then return end
         local ready, playing, has_err, num_aud, pname, sc_playing = false, false, false, -1, "", false
-        pcall(function() ready = bell_media_player:IsReady() end)
-        pcall(function() playing = bell_media_player:IsPlaying() end)
-        pcall(function() has_err = bell_media_player:HasError() end)
-        pcall(function() num_aud = bell_media_player:GetNumTracks(0) end) -- EMediaPlayerTrack::Audio = 0
-        pcall(function() pname = tostring(bell_media_player:GetPlayerName():ToString()) end)
-        if bell_sound_comp and Helpers.is_valid(bell_sound_comp) then
-            pcall(function() sc_playing = bell_sound_comp:IsPlaying() end)
+        pcall(function() ready = this_mp:IsReady() end)
+        pcall(function() playing = this_mp:IsPlaying() end)
+        pcall(function() has_err = this_mp:HasError() end)
+        pcall(function() num_aud = this_mp:GetNumTracks(0) end) -- EMediaPlayerTrack::Audio = 0
+        pcall(function() pname = tostring(this_mp:GetPlayerName():ToString()) end)
+        if this_sc and Helpers.is_valid(this_sc) then
+            pcall(function() sc_playing = this_sc:IsPlaying() end)
             if not sc_playing then
-                pcall(function() bell_sound_comp:Start() end)
+                pcall(function() this_sc:Start() end)
             end
         end
         if ready and not playing then
-            pcall(function() bell_media_player:SelectTrack(0, 0) end)
-            pcall(function() bell_media_player:Play() end)
-            pcall(function() playing = bell_media_player:IsPlaying() end)
+            pcall(function() this_mp:SelectTrack(0, 0) end)
+            pcall(function() this_mp:Play() end)
+            pcall(function() playing = this_mp:IsPlaying() end)
         end
         log(string.format("MediaBell [+250ms] player=%s ready=%s playing=%s err=%s audioTracks=%s soundCompPlaying=%s",
             pname, tostring(ready), tostring(playing), tostring(has_err), tostring(num_aud), tostring(sc_playing)))
