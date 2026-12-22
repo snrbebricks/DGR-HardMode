@@ -49,6 +49,30 @@ I18N.STRINGS = {
         state_fam_skills = "Active Fam Skills (%d): %s",
         state_glasses = "Glasses on Board (%d):",
         state_player_hand = "Player Skill Hand (%d):",
+        -- Stage 3 (v1.0) Player-facing HUD UI strings
+        hud_turn_player = "Turn: You",
+        hud_turn_fam = "Turn: Fam",
+        hud_tricks = "Tricks: %d/%d",
+        hud_fam_cards = "Fam's Cards",
+        hud_btn_fam_hand = "Check Fam's hand",
+        hud_btn_back = "Back",
+        hud_fam_empty = "Fam currently has no cards in hand.",
+        hud_fam_category_trick = "Drunk Trick",
+        hud_fam_category_passive = "Passive Effect",
+        hud_fam_rank_fmt = "%s Lv.%d",
+        hud_fam_rank_max_fmt = "%s MAX",
+        hud_fam_meta_req = "Required alcohol: %d",
+        hud_fam_meta_cd = "Cooldown: %d turn(s)",
+        hud_fam_meta_ready = "Ready",
+        hud_fam_meta_turns = "Turns remaining: %d",
+        hud_fam_cd_badge = "CD: %d",
+        hud_fam_hover_hint = "Hover over a card to inspect its description and status.",
+        hud_bell_one_more = "ONE MORE",
+        hud_cheer_skipped = "Empty board — Draw!",
+        hud_deny_cooldown = "Cooldown: %d turn(s)",
+        hud_deny_turn_cap = "Turn trick limit (%d/%d)",
+        hud_deny_card_limit = "Per-turn card limit reached",
+        hud_deny_low_glass = "Needs >= 2 free glasses",
     },
     ru = {
         mod_loaded = "[DGR-HardMode] Загружен v%s (язык: %s). Нажми ` (ё/Tilde) для консоли, команда 'dgr help'.",
@@ -90,6 +114,30 @@ I18N.STRINGS = {
         state_fam_skills = "Активные правила Фемм (%d): %s",
         state_glasses = "Рюмки на столе (%d):",
         state_player_hand = "Карты в руке игрока (%d):",
+        -- Stage 3 (v1.0) Player-facing HUD UI strings
+        hud_turn_player = "Ход: Ты",
+        hud_turn_fam = "Ход: Фамм",
+        hud_tricks = "Трюки: %d/%d",
+        hud_fam_cards = "Карты Фамм",
+        hud_btn_fam_hand = "Проверить руку Фамм",
+        hud_btn_back = "Назад",
+        hud_fam_empty = "У Фамм сейчас нет карт в руке.",
+        hud_fam_category_trick = "Хмельной трюк",
+        hud_fam_category_passive = "Пассивный эффект",
+        hud_fam_rank_fmt = "%s ур. %d",
+        hud_fam_rank_max_fmt = "%s MAX",
+        hud_fam_meta_req = "Нужно опьянения: %d",
+        hud_fam_meta_cd = "КД: ещё %d ход(а)",
+        hud_fam_meta_ready = "Готово",
+        hud_fam_meta_turns = "Осталось ходов: %d",
+        hud_fam_cd_badge = "КД: %d",
+        hud_fam_hover_hint = "Наведите на карту, чтобы увидеть описание и статус.",
+        hud_bell_one_more = "ЕЩЕ ОДНУ",
+        hud_cheer_skipped = "Стол пуст — ничья!",
+        hud_deny_cooldown = "Перезарядка: %d ход(а)",
+        hud_deny_turn_cap = "Лимит трюков за ход (%d/%d)",
+        hud_deny_card_limit = "Лимит карты за ход",
+        hud_deny_low_glass = "Нужно >= 2 свободных рюмок",
     },
 }
 
@@ -148,6 +196,23 @@ function I18N.t(key, ...)
         if ok then return formatted end
     end
     return template
+end
+
+-- Pluralized cooldown message: "Доступно через N ход(а/ов)" / "Available in N turn(s)"
+function I18N.format_available_in(turns)
+    local n = math.max(1, math.floor(tonumber(turns) or 1))
+    if I18N.current_lang == "ru" then
+        local m100 = n % 100
+        local m10 = n % 10
+        local unit = "ходов"
+        if m10 == 1 and m100 ~= 11 then
+            unit = "ход"
+        elseif m10 >= 2 and m10 <= 4 and (m100 < 12 or m100 > 14) then
+            unit = "хода"
+        end
+        return string.format("Доступно через %d %s", n, unit)
+    end
+    return (n == 1) and "Available in 1 turn" or string.format("Available in %d turns", n)
 end
 
 return I18N

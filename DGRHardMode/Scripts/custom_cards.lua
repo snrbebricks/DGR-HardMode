@@ -16,6 +16,8 @@ local hooked = {}
 local initialized = false
 local last_open_time = -1.0
 local last_status_open = false
+local cached_sc_sub = nil
+local cached_prog_sub = nil
 
 function CustomCards.set_logger(fn)
     logger_fn = fn
@@ -301,10 +303,34 @@ function CustomCards.get_hook_status()
     return lines
 end
 
+local function clear_caches()
+    cached_sc_sub = nil
+    cached_prog_sub = nil
+    last_status_open = false
+end
+
+local function is_allowed_now_cached()
+    if not Config.CUSTOM_CARDS_ENABLED then return false end
+    if not Config.HARD_MODE_ONLY then return true end
+    if not (cached_prog_sub and Helpers.is_valid(cached_prog_sub)) then
+        cached_prog_sub = Helpers.get_progress_subsystem()
+    end
+    if not cached_prog_sub then return false end
+    local ok, diff = pcall(function() return cached_prog_sub:GetDifficulty() end)
+    return ok and diff == 1
+end
+
+local function get_sc_sub_cached()
+    if cached_sc_sub and Helpers.is_valid(cached_sc_sub) then
+        return cached_sc_sub
+    end
+    cached_sc_sub = Helpers.get_status_check_subsystem()
+    return cached_sc_sub
+end
+
 local function poll_status_check()
-    local allowed = is_allowed_now()
-    if not allowed then return end
-    local sub = Helpers.get_status_check_subsystem()
+    if not is_allowed_now_cached() then return end
+    local sub = get_sc_sub_cached()
     if not sub then
         last_status_open = false
         return
@@ -367,11 +393,16 @@ function CustomCards.init()
         end
     )
 
-    -- Fallback edge-detector in case C++ opens the StatusCheck widget without hitting ProcessEvent
-    LoopAsync(150, function()
-        ExecuteInGameThread(function()
-            pcall(poll_status_check)
+    -- Clear cached subsystems on level travel / restart
+    pcall(function()
+        RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
+            clear_caches()
         end)
+    end)
+
+    -- Pure GameThread fallback edge-detector (NO LoopAsync / NO m_async_lua race!)
+    LoopInGameThreadWithDelay(250, function()
+        pcall(poll_status_check)
         return false
     end)
 

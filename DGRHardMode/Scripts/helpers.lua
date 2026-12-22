@@ -10,7 +10,7 @@ function Helpers.log(msg)
 end
 
 function Helpers.is_valid(obj)
-    if obj == nil then return false end
+    if type(obj) ~= "userdata" then return false end
     local ok, valid = pcall(function()
         return obj:IsValid()
     end)
@@ -55,6 +55,20 @@ function Helpers.find_first_live(class_name)
         obj = FindFirstOf(class_name)
     end)
     if Helpers.is_valid(obj) then
+        local nm = Helpers.safe_name(obj)
+        if nm:find("Default__", 1, true) then
+            local fallback = nil
+            pcall(function()
+                local all = FindAllOf(class_name) or {}
+                for _, item in ipairs(all) do
+                    if Helpers.is_valid(item) and not Helpers.safe_name(item):find("Default__", 1, true) then
+                        fallback = item
+                        break
+                    end
+                end
+            end)
+            return fallback
+        end
         return obj
     end
     return nil
@@ -120,23 +134,37 @@ end
 
 function Helpers.array_to_table(arr)
     local out = {}
-    if arr == nil then return out end
-    pcall(function()
-        arr:ForEach(function(_, elem)
-            local v = elem
-            if type(elem) == "userdata" then
-                local ok_get, inner = pcall(function() return elem:get() end)
-                if ok_get then v = inner end
-            end
-            out[#out + 1] = v
-        end)
-    end)
-    if #out == 0 then
-        pcall(function()
-            local n = #arr
+    if arr == nil or type(arr) ~= "userdata" then return out end
+    -- Prefer indexed access first to avoid RE-UE4SS TArray:ForEach stack corruption (LuaTArray.cpp:141)
+    local indexed_ok = false
+    local n = 0
+    local ok_len = pcall(function() n = arr:GetArrayNum() end)
+    if not ok_len or type(n) ~= "number" then
+        ok_len = pcall(function() n = #arr end)
+    end
+    if ok_len and type(n) == "number" and n >= 0 and n < 4096 then
+        indexed_ok = pcall(function()
             for i = 1, n do
-                out[#out + 1] = arr[i]
+                local elem = arr[i]
+                if type(elem) == "userdata" then
+                    local ok_get, inner = pcall(function() return elem:get() end)
+                    if ok_get then elem = inner end
+                end
+                out[#out + 1] = elem
             end
+        end)
+    end
+    if not indexed_ok then
+        out = {}
+        pcall(function()
+            arr:ForEach(function(_, elem)
+                local v = elem
+                if type(elem) == "userdata" then
+                    local ok_get, inner = pcall(function() return elem:get() end)
+                    if ok_get then v = inner end
+                end
+                out[#out + 1] = v
+            end)
         end)
     end
     return out
@@ -169,6 +197,37 @@ function Helpers.refresh_player_hand_ui(prog)
         end
     end)
     return notified, synced
+end
+
+-- Grants SkillEffect.Drink.Skip.Player on MainGameDirector until turn-end so
+-- GA_MainGameState_SelectGlassBartender does NOT bounce back to SelectGlassPlayer
+-- when IsSelectedByPlayerAndBartender() sees count(SelectedBy != nullptr) == 1 < 2
+-- after Fam skipped her glass pick via Breakthrough.
+function Helpers.activate_skip_select_glass_on_director(sub)
+    sub = sub or Helpers.get_main_game_subsystem()
+    if not Helpers.is_valid(sub) then
+        return false, "MainGameSubsystem invalid"
+    end
+    local skip_path = "/Game/Bacchus/Gameplay/MainGame/SkillItem/Skill/Ability/GA_SkillEffect_SkipSelectGlass.GA_SkillEffect_SkipSelectGlass_C"
+    local skip_cls = nil
+    pcall(function() skip_cls = StaticFindObject(skip_path) end)
+    if not Helpers.is_valid(skip_cls) then
+        pcall(function() skip_cls = LoadAsset(skip_path) end)
+    end
+    local lib = nil
+    pcall(function()
+        lib = StaticFindObject("/Script/Bacchus.Default__BCS_AbilitySystemFunctionLibrary")
+    end)
+    if not Helpers.is_valid(skip_cls) or not Helpers.is_valid(lib) then
+        return false, "GA_SkillEffect_SkipSelectGlass_C or AbilitySystemFunctionLibrary unavailable"
+    end
+    local ok_act, act_err = pcall(function()
+        lib:GiveAbilityAndActivateOnceOnDirector(sub, skip_cls, {})
+    end)
+    if not ok_act then
+        return false, tostring(act_err)
+    end
+    return true, "ok"
 end
 
 return Helpers

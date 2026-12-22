@@ -21,6 +21,8 @@ FamHand.next_uid = 1
 -- Per-turn effect flags for exact vanilla mirroring & Step 2B turn coordination
 FamHand.skip_fam_drink_this_turn = false
 FamHand.skipped_drink_turn_seq = -1
+FamHand.skip_select_glass_activated = false
+FamHand.breaking_glass_keys = {} -- [glass_fullname] = glass actor currently playing shatter animation
 FamHand.double_fist_reduce_mult_pending = nil -- nil or multiplier (e.g. 0.5)
 FamHand.double_fist_active_this_turn = false
 FamHand.bell_applied_this_turn = false
@@ -92,7 +94,9 @@ function FamHand.get_pool_for_level(level)
 end
 
 function FamHand.get_skill_asset(skill_id)
-    local cached = skill_asset_cache[skill_id]
+    local sid = tonumber(skill_id)
+    if not sid or sid <= 0 then return nil end
+    local cached = skill_asset_cache[sid]
     if cached and Helpers.is_valid(cached) then
         return cached
     end
@@ -105,9 +109,11 @@ function FamHand.get_skill_asset(skill_id)
                 if not n:find("Default__", 1, true)
                     and not n:find("Transient", 1, true)
                     and not n:find("FamSkill", 1, true)
+                    and not n:find("REINST_", 1, true)
+                    and not n:find("SKEL_", 1, true)
                 then
                     local id = tonumber(Helpers.safe_get(item, "SkillItemID"))
-                    if id == skill_id then
+                    if id == sid then
                         found = item
                         break
                     end
@@ -117,14 +123,14 @@ function FamHand.get_skill_asset(skill_id)
     end)
     if not Helpers.is_valid(found) then
         local asset_path = string.format("/Game/Bacchus/Gameplay/MainGame/SkillItem/DA_SkillItemV2_%04d.DA_SkillItemV2_%04d",
-            math.floor(tonumber(skill_id) or 0), math.floor(tonumber(skill_id) or 0))
+            math.floor(sid), math.floor(sid))
         pcall(function() found = StaticFindObject(asset_path) end)
         if not Helpers.is_valid(found) then
             pcall(function() found = LoadAsset(asset_path) end)
         end
     end
     if Helpers.is_valid(found) then
-        skill_asset_cache[skill_id] = found
+        skill_asset_cache[sid] = found
         return found
     end
     return nil
@@ -193,9 +199,13 @@ function FamHand.reset_match()
     FamHand.last_level = 0
     FamHand.skip_fam_drink_this_turn = false
     FamHand.skipped_drink_turn_seq = -1
+    FamHand.skip_select_glass_activated = false
+    FamHand.breaking_glass_keys = {}
     FamHand.double_fist_reduce_mult_pending = nil
     FamHand.double_fist_active_this_turn = false
     FamHand.bell_applied_this_turn = false
+    skill_asset_cache = {}
+    drink_template_cache = {}
     log("Match state reset.")
     UIHooks.emit("fam_hand_updated", {
         cards = FamHand.cards,
@@ -222,6 +232,8 @@ function FamHand.on_new_turn()
     FamHand.used_this_turn = {}
     FamHand.skip_fam_drink_this_turn = false
     FamHand.skipped_drink_turn_seq = -1
+    FamHand.skip_select_glass_activated = false
+    FamHand.breaking_glass_keys = {}
     FamHand.double_fist_reduce_mult_pending = nil
     FamHand.double_fist_active_this_turn = false
     FamHand.bell_applied_this_turn = false

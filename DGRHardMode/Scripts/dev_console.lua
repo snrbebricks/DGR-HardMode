@@ -11,6 +11,8 @@ local FamAI = require("fam_ai")
 local PlayerRules = require("player_rules")
 local TurnManager = require("turn_manager")
 local CustomCards = require("custom_cards")
+local HudUI = require("hud_ui")
+local HudFamHand = require("hud_fam_hand")
 
 local DevConsole = {}
 local active_ar = nil
@@ -48,6 +50,11 @@ local HELP_LINES = {
     "  play_badbuzz [rank 1-4]      - Play Bad Buzz analog (break 1 random Fam card + Heavy Drunk)",
     "  play_adrenaline [slot]       - Play Adrenaline (steal chosen Fam card; wasted if empty)",
     "  fam_inspect                  - Trigger Fam hand inspect panel & UIHooks event",
+    "  hud_status                   - Show native UMG HUD status, font & loaded textures",
+    "  hud_toggle <0|1>             - Enable/disable Stage 3 UMG HUD overlay",
+    "  hud_refresh                  - Rebuild/refresh UMG HUD & Fam hand UI right now",
+    "  fam_ui [open|close]          - Open/close Fam's Cards modal frame",
+    "  test_bell [rank]             - Give Fam Bell of Confusion, force leader next turn & guaranteed HIT",
     "  skill_effects                - Inspect actual SkillDataMap effect values",
     "  clear                        - Clear IPC log window",
     "  ui_lang <ru|en>              - Switch player-facing mod UI language",
@@ -335,6 +342,8 @@ local function cmd_ui_lang(params)
         return
     end
     if I18N.set_language(lang) then
+        HudUI.refresh()
+        HudFamHand.refresh()
         out(string.format("Player-facing UI language set to: %s", I18N.get_language()))
     else
         out(string.format("ERR: Unsupported UI language '%s'. Available: ru, en.", lang))
@@ -535,6 +544,19 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
             else
                 out("ERR: Usage: tm_force_leader <player|fam>")
             end
+        elseif subcmd == "test_bell" then
+            local rank = math.max(1, math.min(4, math.floor(tonumber(sliced[2]) or 1)))
+            local bell_id = Config.SKILL_IDS.BELL_OF_CONFUSION
+            FamHand.cooldowns[bell_id] = nil
+            local ok_add, add_err = FamHand.add_card(bell_id, rank, true)
+            if ok_add then
+                TurnManager.forced_next_leader = "fam"
+                FamAI.force_bell_next = true
+                out(string.format("test_bell ARMED: gave Fam Bell of Confusion (%s), forced_next_leader=FAM, guaranteed play & HIT next turn!",
+                    FamHand.rank_label(rank)))
+            else
+                out("ERR: test_bell failed to add Bell card: " .. tostring(add_err))
+            end
         elseif subcmd == "play_badbuzz" or subcmd == "badbuzz" then
             local ok_bb, res = CustomCards.play_badbuzz(sliced[2])
             out((ok_bb and "OK: " or "ERR: ") .. tostring(res))
@@ -543,6 +565,48 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
             out((ok_ad and "OK: " or "ERR: ") .. tostring(res))
         elseif subcmd == "fam_inspect" then
             CustomCards.open_fam_hand("console_inspect", true)
+        elseif subcmd == "hud_status" then
+            for _, line in ipairs(HudUI.get_status_lines()) do out(line) end
+            for _, line in ipairs(HudFamHand.get_status_lines()) do out(line) end
+        elseif subcmd == "hud_toggle" then
+            local flag = sliced[2]
+            if flag == "1" or flag == "true" or flag == "on" then
+                Config.HUD_ENABLED = true
+                local ok_r, res = HudUI.refresh()
+                local ok_f, fres = HudFamHand.refresh()
+                out(string.format("HUD ENABLED (hud ok=%s: %s | fam_ui ok=%s: %s)", tostring(ok_r), tostring(res), tostring(ok_f), tostring(fres)))
+            elseif flag == "0" or flag == "false" or flag == "off" then
+                Config.HUD_ENABLED = false
+                HudUI.destroy()
+                HudFamHand.destroy()
+                out("HUD DISABLED and removed from viewport.")
+            else
+                out(string.format("HUD_ENABLED=%s. Usage: hud_toggle <0|1>", tostring(Config.HUD_ENABLED)))
+            end
+        elseif subcmd == "hud_refresh" then
+            HudUI.destroy()
+            HudFamHand.destroy()
+            local ok_r, res = HudUI.refresh()
+            local ok_f, fres = HudFamHand.refresh()
+            out(string.format("hud_refresh (rebuilt) -> hud ok=%s (%s) | fam_ui ok=%s (%s)",
+                tostring(ok_r), tostring(res), tostring(ok_f), tostring(fres)))
+        elseif subcmd == "fam_ui" then
+            local mode = sliced[2] and string.lower(sliced[2]) or "toggle"
+            if mode == "open" then
+                local ok_o, err_o = HudFamHand.open_modal("console")
+                out(string.format("fam_ui open -> ok=%s (%s)", tostring(ok_o), tostring(err_o or "ok")))
+            elseif mode == "close" then
+                HudFamHand.close_modal("console")
+                out("fam_ui closed.")
+            else
+                local ok_o, err_o = HudFamHand.open_modal("console")
+                if not ok_o then
+                    HudFamHand.close_modal("console")
+                    out(string.format("fam_ui toggle -> %s", tostring(err_o or "closed")))
+                else
+                    out("fam_ui opened.")
+                end
+            end
         elseif subcmd == "skill_effects" then
             for _, line in ipairs(FamAI.dump_skill_effects(true)) do out(line) end
         elseif subcmd == "clear" then
@@ -596,18 +660,16 @@ local function poll_ipc_file()
 
     if #cmds == 0 then return end
 
-    ExecuteInGameThread(function()
-        for _, cmd_line in ipairs(cmds) do
-            local params = split_args(cmd_line)
-            DevConsole.execute_params(params, nil, cmd_line)
-        end
-    end)
+    for _, cmd_line in ipairs(cmds) do
+        local params = split_args(cmd_line)
+        DevConsole.execute_params(params, nil, cmd_line)
+    end
 end
 
 -- Expose global helper for UE4SS Lua Debugger REPL as well: dgr("state")
 _G.dgr = function(cmdline)
     local s = tostring(cmdline or "help")
-    ExecuteInGameThread(function()
+    ExecuteInGameThreadWithDelay(1, function()
         DevConsole.execute_params(split_args(s), nil, "dgr " .. s)
     end)
 end
@@ -629,14 +691,16 @@ function DevConsole.init()
     pcall(os.remove, ipc_cmd_path)
     append_ipc_log(string.format("[DGR-HardMode v%s] Lua IPC bridge ready. Type 'help' or press buttons.", Config.MOD_VERSION))
 
-    -- Route FamAI / FamHand / PlayerRules / TurnManager / CustomCards logs directly into DGRConsole live log
+    -- Route FamAI / FamHand / PlayerRules / TurnManager / CustomCards / HudUI logs into DGRConsole live log
     FamAI.set_logger(DevConsole.log_external)
     PlayerRules.set_logger(DevConsole.log_external)
     TurnManager.set_logger(DevConsole.log_external)
     CustomCards.set_logger(DevConsole.log_external)
+    HudUI.set_logger(DevConsole.log_external)
+    HudFamHand.set_logger(DevConsole.log_external)
 
-    -- Poll IPC command queue every 80ms (non-blocking, game-thread safe)
-    LoopAsync(80, function()
+    -- Pure GameThread IPC poll every 120ms (NO LoopAsync / NO m_async_lua cross-thread Lua stack race!)
+    LoopInGameThreadWithDelay(120, function()
         pcall(poll_ipc_file)
         return false
     end)

@@ -26,6 +26,7 @@ FamAI.breakthrough_draw_count = { 0, 1, 1, 2 }
 -- Bell of Confusion SelectGlassTwice_Fam chance per rank (synced via skill_effects)
 FamAI.bell_twice_pct = { 50, 70, 90, 100 }
 FamAI.params_synced = false
+FamAI.force_bell_next = false -- set by console 'test_bell' to guarantee Bell play & HIT on Fam's next leader turn
 
 -- Track last known alcohol for clear delta logging in console
 local prev_player_alc = nil
@@ -39,6 +40,14 @@ end
 
 local function log(msg)
     local s = "[FAM-AI] " .. tostring(msg)
+    Helpers.log(s)
+    if logger_fn then
+        pcall(logger_fn, s)
+    end
+end
+
+local function log_trick(msg)
+    local s = "[FAM-AI-TRICK] " .. tostring(msg)
     Helpers.log(s)
     if logger_fn then
         pcall(logger_fn, s)
@@ -72,14 +81,69 @@ local function split_glasses(all_glasses)
     local unselected = {}
     local player_selected = {}
     for _, g in ipairs(all_glasses) do
-        local sel = Helpers.safe_get(g, "SelectedBy")
-        if Helpers.is_valid(sel) then
-            player_selected[#player_selected + 1] = g
-        else
-            unselected[#unselected + 1] = g
+        local key = Helpers.safe_name(g)
+        if not FamHand.breaking_glass_keys[key] then
+            local sel = Helpers.safe_get(g, "SelectedBy")
+            if Helpers.is_valid(sel) then
+                player_selected[#player_selected + 1] = g
+            else
+                unselected[#unselected + 1] = g
+            end
         end
     end
     return unselected, player_selected
+end
+
+local fx_asset_cache = {}
+local HAMMER_FLIPBOOK_PATH = "/Game/Bacchus/Art/Effect/TrickEffect/Animation/PF_TRICKEFFECT_HAMMER_A.PF_TRICKEFFECT_HAMMER_A"
+local SHATTER_SE_PATH = "/Game/Bacchus/Audio/SE/Trick_Breakthrough_Shatter.Trick_Breakthrough_Shatter"
+
+local function load_fx_asset(path)
+    local cached = fx_asset_cache[path]
+    if cached and Helpers.is_valid(cached) then
+        return cached
+    end
+    local obj = nil
+    pcall(function() obj = StaticFindObject(path) end)
+    if not Helpers.is_valid(obj) then
+        pcall(function() obj = LoadAsset(path) end)
+    end
+    if Helpers.is_valid(obj) then
+        fx_asset_cache[path] = obj
+        return obj
+    end
+    return nil
+end
+
+function FamAI.flush_breaking_glasses(reason)
+    local any_pending = false
+    for _, _ in pairs(FamHand.breaking_glass_keys) do
+        any_pending = true
+        break
+    end
+    if not any_pending then return 0 end
+
+    local _, _, gph = get_board_glasses()
+    local removed = 0
+    for key, glass in pairs(FamHand.breaking_glass_keys) do
+        FamHand.breaking_glass_keys[key] = nil
+        if Helpers.is_valid(gph) and Helpers.is_valid(glass) then
+            local ok_rm = pcall(function()
+                gph:RemoveGlassFromBoard(glass)
+            end)
+            if ok_rm then
+                removed = removed + 1
+            end
+        end
+    end
+    if removed > 0 and Helpers.is_valid(gph) then
+        pcall(function()
+            gph:ArrangeGlassesSymmetric(1.0)
+            gph:RefreshGlassSelectionNeighbors()
+        end)
+        log(string.format("Flushed %d breaking glass(es) [%s].", removed, tostring(reason)))
+    end
+    return removed
 end
 
 local function short_name(obj_or_str)
@@ -119,10 +183,12 @@ local function format_board_snapshot(tag, all_glasses, sub)
             local owner = "FREE"
             if Helpers.is_valid(sel) then
                 local sn = Helpers.safe_name(sel)
-                if sn:find("Player", 1, true) then
+                local pl_obj = sub and Helpers.safe_get(sub, "Player")
+                local fam_obj = sub and Helpers.safe_get(sub, "Bartender")
+                if (Helpers.is_valid(pl_obj) and sn == Helpers.safe_name(pl_obj)) or sn:find("Player", 1, true) then
                     owner = "PLAYER"
                     p_sel_cnt = p_sel_cnt + 1
-                elseif sn:find("Bartender", 1, true) then
+                elseif (Helpers.is_valid(fam_obj) and sn == Helpers.safe_name(fam_obj)) or sn:find("BP_BT", 1, true) or sn:find("Bartender", 1, true) then
                     owner = "FAM"
                     f_sel_cnt = f_sel_cnt + 1
                 else
@@ -431,7 +497,7 @@ local function execute_card(card, sub, gph, fam, unselected, opts)
         local info = FamHand.remember_glass(target)
         if info then
             local tshort = short_name(target)
-            log(string.format("PLAY %s (%s) on %s -> learned DrinkID=%d Alc=%d (x%.1f)",
+            log_trick(string.format("PLAY %s (%s) on %s -> learned DrinkID=%d Alc=%d (x%.1f)",
                 sname, rlbl, tshort, info.drink_id, info.alcohol, info.mult))
             UIHooks.emit("fam_card_played", {
                 skill_id = id, skill_name = sname, rank = card.rank, rank_label = rlbl,
@@ -491,7 +557,7 @@ local function execute_card(card, sub, gph, fam, unselected, opts)
         local tshort = short_name(target)
         local res_str = rolled_water and "WATER" or "SPIRITUS"
         local mode_str = defensive and "DEF" or "OFF"
-        log(string.format(
+        log_trick(string.format(
             "PLAY %s (%s) on %s [mode=%s, alc=%.0f%%] -> rolled %s (DrinkID=%s, Alc=%s)",
             sname, rlbl, tshort, mode_str, pct * 100.0, res_str,
             tostring(info and info.drink_id or "?"), tostring(info and info.alcohol or "?")
@@ -537,7 +603,7 @@ local function execute_card(card, sub, gph, fam, unselected, opts)
             FamHand.remember_glass(target)
         end
         local tshort = short_name(target)
-        log(string.format("PLAY %s (%s) on %s -> Multiplier x%.1f -> x%.1f",
+        log_trick(string.format("PLAY %s (%s) on %s -> Multiplier x%.1f -> x%.1f",
             sname, rlbl, tshort, old_m, new_m))
         UIHooks.emit("fam_glass_blessed", { glass_key = tshort, old_mult = old_m, new_mult = new_m })
         UIHooks.emit("fam_card_played", {
@@ -556,7 +622,7 @@ local function execute_card(card, sub, gph, fam, unselected, opts)
         if not ok_add then
             return false, "failed to add Demon's Liver"
         end
-        log(string.format("PLAY %s (%s) -> added %s (offset %d, AutoRemoveRemainTurn=%d)",
+        log_trick(string.format("PLAY %s (%s) -> added %s (offset %d, AutoRemoveRemainTurn=%d)",
             sname, rlbl, FamHand.skill_name(liver_id), Config.PASSIVE_ALCOHOL_OFFSETS[liver_id] or 0, turns_left))
         UIHooks.emit("fam_card_played", {
             skill_id = id, skill_name = sname, rank = card.rank, rank_label = rlbl,
@@ -585,18 +651,111 @@ local function execute_card(card, sub, gph, fam, unselected, opts)
 
         local tname = short_name(target)
         local tfull = Helpers.safe_name(target)
-        local ok_rm = pcall(function()
-            gph:RemoveGlassFromBoard(target)
-            gph:ArrangeGlassesSymmetric(1.0)
-            gph:RefreshGlassSelectionNeighbors()
-        end)
-        if not ok_rm then
-            return false, "RemoveGlassFromBoard failed"
+
+        -- Mark glass as breaking & immediately unselectable while shatter FX plays
+        FamHand.breaking_glass_keys[tfull] = target
+        pcall(function() target.bSelectableByScript = false end)
+        pcall(function() target:Deselect() end)
+        local sel_sub = Helpers.find_first_live("BCS_ActorSelectionSubsystem")
+        if sel_sub then
+            pcall(function() sel_sub:UnregisterSelectableActor(target) end)
         end
+
+        -- Play native hammer break flipbook + shatter sound on the target glass
+        local hammer_fb = load_fx_asset(HAMMER_FLIPBOOK_PATH)
+        local shatter_se = load_fx_asset(SHATTER_SE_PATH)
+        local fx_played = false
+        local se_played = false
+        local anim_dur = 0.65
+
+        if hammer_fb then
+            local fb_dur = tonumber(Helpers.safe_get(hammer_fb, function(o) return o:GetTotalDuration() end))
+            if fb_dur and fb_dur >= 0.35 and fb_dur <= 1.25 then
+                anim_dur = fb_dur
+            end
+            local ok_fx = pcall(function()
+                target["Active Effect"](target, true, hammer_fb)
+            end)
+            if ok_fx then
+                fx_played = true
+                pcall(function()
+                    local pf = Helpers.safe_get(target, "PaperFlipbook_OpenToPlayer")
+                    if Helpers.is_valid(pf) then
+                        pf:SetLooping(false)
+                        pf:PlayFromStart()
+                    end
+                end)
+            end
+        end
+
+        if shatter_se then
+            local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+            local wctx = Helpers.get_player_controller() or target
+            if Helpers.is_valid(gs) and Helpers.is_valid(wctx) then
+                local ok_se = pcall(function()
+                    gs:PlaySound2D(wctx, shatter_se, 1.0, 1.0, 0.0, nil, nil, false)
+                end)
+                if ok_se then se_played = true end
+            end
+        end
+
+        if fx_played then
+            local delay_ms = math.max(450, math.min(1000, math.floor(anim_dur * 1000)))
+            ExecuteInGameThreadWithDelay(delay_ms, function()
+                if FamHand.breaking_glass_keys[tfull] then
+                    FamHand.breaking_glass_keys[tfull] = nil
+                    if Helpers.is_valid(gph) and Helpers.is_valid(target) then
+                        pcall(function()
+                            gph:RemoveGlassFromBoard(target)
+                            gph:ArrangeGlassesSymmetric(1.0)
+                            gph:RefreshGlassSelectionNeighbors()
+                        end)
+                    end
+                end
+            end)
+        else
+            FamHand.breaking_glass_keys[tfull] = nil
+            local ok_rm = pcall(function()
+                gph:RemoveGlassFromBoard(target)
+                gph:ArrangeGlassesSymmetric(1.0)
+                gph:RefreshGlassSelectionNeighbors()
+            end)
+            if not ok_rm then
+                return false, "RemoveGlassFromBoard failed"
+            end
+        end
+
         FamHand.known_glasses[tfull] = nil
         FamHand.skip_fam_drink_this_turn = true
-        log(string.format("PLAY %s (%s) -> removed glass %s | Fam SKIPS drink this turn (0 alcohol, no drink-draw)",
-            sname, rlbl, tname))
+        FamHand.skipped_drink_turn_seq = FamHand.turn_seq
+
+        -- When Fam plays Breakthrough as follower (after player already picked), make any
+        -- leftover unpicked glass unselectable AND activate GA_SkillEffect_SkipSelectGlass_C
+        -- on Director so SelectGlassBartender does not bounce back to SelectGlassPlayer when
+        -- IsSelectedByPlayerAndBartender() sees count(SelectedBy != nullptr) == 1 < 2!
+        local skip_ga_note = ""
+        if not opts.is_leader then
+            for _, g in ipairs(unselected) do
+                if Helpers.is_valid(g) and Helpers.safe_name(g) ~= tfull then
+                    pcall(function() g.bSelectableByScript = false end)
+                    if sel_sub then
+                        pcall(function() sel_sub:UnregisterSelectableActor(g) end)
+                    end
+                end
+            end
+            if not FamHand.skip_select_glass_activated then
+                local ok_skip, skip_why = Helpers.activate_skip_select_glass_on_director(sub)
+                if ok_skip then
+                    FamHand.skip_select_glass_activated = true
+                end
+                skip_ga_note = string.format(" | SkipSelectGlass=%s", ok_skip and "ON" or tostring(skip_why))
+            else
+                skip_ga_note = " | SkipSelectGlass=ALREADY_ON"
+            end
+        end
+
+        log_trick(string.format("PLAY %s (%s) -> shattering glass %s (fx=%s, se=%s, dur=%.2fs) | Fam SKIPS drink this turn (0 glasses taken, 0 bottle in Cheer)%s",
+            sname, rlbl, tname, tostring(fx_played), tostring(se_played), anim_dur, skip_ga_note))
 
         local draw_pct = FamAI.breakthrough_draw_pct[card.rank] or 0
         local draw_cnt = FamAI.breakthrough_draw_count[card.rank] or 0
@@ -638,11 +797,13 @@ local function execute_card(card, sub, gph, fam, unselected, opts)
             lib = StaticFindObject("/Script/Bacchus.Default__BCS_AbilitySystemFunctionLibrary")
         end)
         if Helpers.is_valid(ga_cls) and Helpers.is_valid(lib) then
+            -- Set flag BEFORE GiveAbilityAndActivateOnceOnDirector because K2_ActivateAbility
+            -- fires synchronously inside it (otherwise TM_SelectGlassTwice_Fam mistakes it for Player Bell!).
+            FamHand.double_fist_active_this_turn = true
             local ok_act, act_err = pcall(function()
                 lib:GiveAbilityAndActivateOnceOnDirector(sub, ga_cls, {})
             end)
             if ok_act then
-                FamHand.double_fist_active_this_turn = true
                 local red_pct = FamAI.double_fist_reduce_pct[card.rank] or 0
                 local red_mult = FamAI.double_fist_reduce_mult[card.rank] or 0.5
                 local red_note = "no reduction"
@@ -655,7 +816,7 @@ local function execute_card(card, sub, gph, fam, unselected, opts)
                         red_note = string.format("reduce missed (%d > %d%%)", roll, red_pct)
                     end
                 end
-                log(string.format("PLAY %s (%s) -> triggered GA_SkillEffect_SelectGlassTwice_Fam_C | %s",
+                log_trick(string.format("PLAY %s (%s) -> triggered GA_SkillEffect_SelectGlassTwice_Fam_C | %s",
                     sname, rlbl, red_note))
                 UIHooks.emit("fam_card_played", {
                     skill_id = id, skill_name = sname, rank = card.rank, rank_label = rlbl,
@@ -663,6 +824,7 @@ local function execute_card(card, sub, gph, fam, unselected, opts)
                 })
                 return true
             end
+            FamHand.double_fist_active_this_turn = false
             return false, "GiveAbilityAndActivateOnceOnDirector failed: " .. tostring(act_err)
         end
         log(string.format("PLAY %s (%s) -> skipped (native ability class not loaded yet)", sname, rlbl))
@@ -680,10 +842,14 @@ local function execute_card(card, sub, gph, fam, unselected, opts)
         if FamHand.bell_applied_this_turn then
             return false, "Bell already used this turn"
         end
+        local forced_hit = (FamAI.force_bell_next == true)
+        if forced_hit then
+            FamAI.force_bell_next = false
+        end
         local chance = FamAI.bell_twice_pct[card.rank] or 50
-        local roll = math.random(1, 100)
+        local roll = forced_hit and 1 or math.random(1, 100)
         if roll > chance then
-            log(string.format("PLAY %s (%s) -> MISSED (rolled %d > %d%%)", sname, rlbl, roll, chance))
+            log_trick(string.format("PLAY %s (%s) -> MISSED (rolled %d > %d%%)", sname, rlbl, roll, chance))
             UIHooks.emit("fam_card_played", {
                 skill_id = id, skill_name = sname, rank = card.rank, rank_label = rlbl,
                 target = "Player", detail = string.format("MISSED (%d > %d%%)", roll, chance),
@@ -705,11 +871,16 @@ local function execute_card(card, sub, gph, fam, unselected, opts)
             end)
             if ok_act then
                 FamHand.bell_applied_this_turn = true
-                log(string.format("PLAY %s (%s) -> HIT! (%d <= %d%%) Triggered GA_SkillEffect_SelectGlassTwice_C on Player!",
-                    sname, rlbl, roll, chance))
+                local tag = forced_hit and " [FORCED by test_bell]" or ""
+                log_trick(string.format("PLAY %s (%s) -> HIT! (%d <= %d%%) Triggered GA_SkillEffect_SelectGlassTwice_C on Player!%s",
+                    sname, rlbl, roll, chance, tag))
                 UIHooks.emit("fam_card_played", {
                     skill_id = id, skill_name = sname, rank = card.rank, rank_label = rlbl,
                     target = "Player", detail = string.format("SelectGlassTwice (%d <= %d%%)", roll, chance),
+                })
+                -- Silent chime only (no visual spoiler!) — player gets surprised by "ЕЩЁ ОДНУ" on 1st glass pick
+                UIHooks.emit("fam_bell_hit", {
+                    skill_id = id, rank = card.rank, forced = forced_hit,
                 })
                 return true
             end
@@ -782,6 +953,10 @@ local function score_card(card, unselected, fam_pct, opts)
         end
         return known_strong and 68 or 48
     elseif id == S.BREAKTHROUGH then
+        local sub_chk = Helpers.get_main_game_subsystem()
+        if sub_chk and Helpers.safe_get(sub_chk, "bIsReverseGlassSelect") == true then
+            return -1 -- under ReverseGlassSelect, skipping own glass forces drinking opponent's glass!
+        end
         if #unselected <= 1 then
             if Config.TURN_MANAGER_ENABLED and fam_pct >= 0.80 then
                 return 74 -- emergency empty-board skip!
@@ -805,6 +980,9 @@ local function score_card(card, unselected, fam_pct, opts)
         if not opts.is_leader then return -1 end
         if #unselected <= 1 or FamHand.bell_applied_this_turn or FamHand.double_fist_active_this_turn then
             return -1
+        end
+        if FamAI.force_bell_next then
+            return 9999
         end
         return 64
     end
@@ -879,7 +1057,8 @@ function FamAI.run_turn(reason, ignore_difficulty, opts)
 
         local best_idx, best_score = nil, 0
         for i, card in ipairs(FamHand.cards) do
-            local playable = FamHand.is_card_playable(card, alc_cur, #unselected)
+            local force_this = (FamAI.force_bell_next and opts.is_leader and card.id == Config.SKILL_IDS.BELL_OF_CONFUSION and #unselected >= 2)
+            local playable = force_this or FamHand.is_card_playable(card, alc_cur, #unselected)
             if playable then
                 local sc = score_card(card, unselected, fam_pct, opts)
                 if sc > best_score then
@@ -901,6 +1080,10 @@ function FamAI.run_turn(reason, ignore_difficulty, opts)
             played = played + 1
             local post_glasses = get_board_glasses()
             log_board("AFTER_" .. FamHand.skill_name(chosen.id), post_glasses, sub)
+            local S = Config.SKILL_IDS
+            if chosen.id == S.BREAKTHROUGH or chosen.id == S.DOUBLE_FIST or chosen.id == S.BELL_OF_CONFUSION then
+                break -- All three have bForceMoveToSelectGlass=true in vanilla (end trick phase immediately, even on Bell miss)
+            end
         else
             log(string.format("SKIP %s (%s): %s",
                 FamHand.skill_name(chosen.id), FamHand.rank_label(chosen.rank), tostring(exec_err)))
@@ -1164,19 +1347,19 @@ function FamAI.init()
     FamAI.try_attach_bp_hooks()
     pcall(function()
         RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
-            ExecuteWithDelay(500, function()
-                ExecuteInGameThread(function()
-                    FamAI.try_attach_bp_hooks()
-                end)
+            ExecuteInGameThreadWithDelay(500, function()
+                FamAI.try_attach_bp_hooks()
             end)
         end)
     end)
 
-    LoopAsync(1500, function()
-        if all_bp_hooked then return true end
-        ExecuteInGameThread(function()
-            FamAI.try_attach_bp_hooks()
-        end)
+    local retry_handle = nil
+    retry_handle = LoopInGameThreadWithDelay(1500, function()
+        if all_bp_hooked then
+            if retry_handle then pcall(CancelDelayedAction, retry_handle) end
+            return true
+        end
+        FamAI.try_attach_bp_hooks()
         return false
     end)
 

@@ -38,6 +38,7 @@ static bool g_running = true;
 static bool g_focus_input = false;
 static bool g_auto_scroll = true;
 static bool g_scroll_to_bottom = false;
+static bool g_only_fam_tricks = false;
 
 static char g_input_buf[512] = {};
 static std::vector<std::string> g_log_lines;
@@ -336,6 +337,8 @@ static void RenderOverlayUI() {
     if (ImGui::Button("Clear Log")) SendCommand("clear");
     ImGui::SameLine();
     ImGui::Checkbox("Auto-scroll", &g_auto_scroll);
+    ImGui::SameLine();
+    ImGui::Checkbox("Fam tricks only", &g_only_fam_tricks);
 
     // Quick value setters
     ImGui::PushItemWidth(70.0f);
@@ -368,15 +371,53 @@ static void RenderOverlayUI() {
     ImGui::BeginChild("LogRegion", ImVec2(0, -footer_height), true, ImGuiWindowFlags_HorizontalScrollbar);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 2));
 
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     for (const auto& line : g_log_lines) {
-        ImVec4 col(0.90f, 0.90f, 0.92f, 1.0f);
-        if (line.rfind("> ", 0) == 0) {
+        const bool is_fam_trick =
+            (line.find("[FAM-AI-TRICK]") != std::string::npos) ||
+            (line.find("[FAM-AI] PLAY ") != std::string::npos);
+
+        if (g_only_fam_tricks && !is_fam_trick && line.rfind("> ", 0) != 0) {
+            continue;
+        }
+
+        ImVec4 col(0.88f, 0.89f, 0.92f, 1.0f);
+        ImU32 bg_col = 0;
+
+        if (is_fam_trick) {
+            // Vivid magenta highlight bar + bright white-pink text so Fam's tricks pop immediately
+            col = ImVec4(1.00f, 0.45f, 0.78f, 1.0f);
+            bg_col = IM_COL32(150, 20, 75, 115);
+        } else if (line.rfind("> ", 0) == 0) {
             col = ImVec4(0.45f, 0.85f, 1.00f, 1.0f);
         } else if (line.find("ERR:") != std::string::npos || line.find("ERROR:") != std::string::npos) {
             col = ImVec4(1.00f, 0.38f, 0.35f, 1.0f);
+            bg_col = IM_COL32(120, 24, 24, 80);
+        } else if (line.find("[PLAYER-RULES] USED ") != std::string::npos) {
+            col = ImVec4(0.45f, 0.95f, 0.72f, 1.0f);
+        } else if (line.find("[CHEER RESULT]") != std::string::npos || line.find("[PLAYER DRINK]") != std::string::npos) {
+            col = ImVec4(1.00f, 0.82f, 0.36f, 1.0f);
+        } else if (line.find("REJECT ") != std::string::npos || line.find("DESELECT ") != std::string::npos || line.find("SKIP ") != std::string::npos) {
+            col = ImVec4(1.00f, 0.62f, 0.30f, 1.0f);
+        } else if (line.find("[TURN-MGR] FAM LEADER") != std::string::npos || line.find("[TURN-MGR] LOCK ") != std::string::npos) {
+            col = ImVec4(0.76f, 0.68f, 1.00f, 1.0f);
         } else if (line.rfind("---", 0) == 0 || line.rfind("===", 0) == 0 || line.rfind("[DGR-HardMode", 0) == 0) {
             col = ImVec4(0.95f, 0.80f, 0.32f, 1.0f);
         }
+
+        if (bg_col != 0) {
+            ImVec2 pos = ImGui::GetCursorScreenPos();
+            float line_h = ImGui::GetTextLineHeight() + 2.0f;
+            float avail_w = ImGui::GetContentRegionAvail().x;
+            float text_w = ImGui::CalcTextSize(line.c_str()).x;
+            float bar_w = (avail_w > text_w) ? avail_w : text_w;
+            dl->AddRectFilled(
+                ImVec2(pos.x - 2.0f, pos.y - 1.0f),
+                ImVec2(pos.x + bar_w + 4.0f, pos.y + line_h - 1.0f),
+                bg_col, 2.0f
+            );
+        }
+
         ImGui::PushStyleColor(ImGuiCol_Text, col);
         ImGui::TextUnformatted(line.c_str());
         ImGui::PopStyleColor();

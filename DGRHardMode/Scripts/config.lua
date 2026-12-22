@@ -1,7 +1,7 @@
 -- DGR-HardMode configuration
 local Config = {
     MOD_NAME = "DGR-HardMode",
-    MOD_VERSION = "0.8.2-step2c",
+    MOD_VERSION = "0.9.24-v1ui",
 
     -- Only apply gameplay difficulty changes on Hard difficulty (EBCS_Difficulty.Hard == 1).
     -- Dev console and diagnostics work regardless of difficulty.
@@ -15,6 +15,11 @@ local Config = {
     TURN_MANAGER_ENABLED = true,
     -- Step 2C: Fam hand inspection (StatusCheck hooks) & custom cards skeleton (Bad Buzz / Adrenaline).
     CUSTOM_CARDS_ENABLED = true,
+    -- Stage 3 (v1.0): Native UMG HUD overlay (Turn indicator, Trick counter, Fam hand panel, Bell splash).
+    HUD_ENABLED = true,
+    -- If true, "Check Fam's hand" button appears only during drink selection (EBCS_StatusCheckPhase::HandCheck == 3).
+    -- If false (default), mirrors both "Check Hand" (3) and "Check Status" (1/2) via StatusCheckSubsystem:GetAvailablePhase().
+    FAM_BTN_ONLY_HAND_CHECK = false,
     MAX_TRICKS_PER_TURN = 3,     -- Symmetric cap for both player and Fam
     FAM_MAX_HAND = 4,            -- Player limit (5) - 1 = 4 fixed cap
     FAM_MAX_CARDS_PER_TURN = 3,  -- Matches MAX_TRICKS_PER_TURN
@@ -113,6 +118,8 @@ local Config = {
     -- Output directory for runtime diagnostic dumps & IPC bridge (repo debug/ folder)
     DUMP_DIR = "C:/Users/SeniorBebricks/source/DGR-HardMode/debug",
     LIVE_DUMP_FILENAME = "dgr_live_dump.txt",
+    -- Fallback assets path (resolved dynamically relative to Scripts/ when possible)
+    ASSETS_DIR = "C:/Users/SeniorBebricks/source/DGR-HardMode/DGRHardMode/assets",
 
     -- Verbose logging to UE4SS.log
     DEBUG_LOG = true,

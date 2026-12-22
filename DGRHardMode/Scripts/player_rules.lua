@@ -407,10 +407,8 @@ local function on_notify_trick_used(item_param)
     end
 
     PlayerRules.refresh_seals("NotifyTrickUsed")
-    ExecuteWithDelay(200, function()
-        ExecuteInGameThread(function()
-            PlayerRules.refresh_seals("NotifyTrickUsed+200ms")
-        end)
+    ExecuteInGameThreadWithDelay(200, function()
+        PlayerRules.refresh_seals("NotifyTrickUsed+200ms")
     end)
 end
 
@@ -450,10 +448,8 @@ function PlayerRules.rollback_last_trick(reason)
     })
 
     PlayerRules.refresh_seals("rollback:" .. tostring(reason))
-    ExecuteWithDelay(150, function()
-        ExecuteInGameThread(function()
-            PlayerRules.refresh_seals("rollback:" .. tostring(reason) .. "+150ms")
-        end)
+    ExecuteInGameThreadWithDelay(150, function()
+        PlayerRules.refresh_seals("rollback:" .. tostring(reason) .. "+150ms")
     end)
     return true
 end
@@ -607,10 +603,8 @@ function PlayerRules.init()
                 PlayerRules.refresh_seals("SelectTrickCard:Activate")
             end,
             post = function()
-                ExecuteWithDelay(100, function()
-                    ExecuteInGameThread(function()
-                        PlayerRules.refresh_seals("SelectTrickCard:Activate+100ms")
-                    end)
+                ExecuteInGameThreadWithDelay(100, function()
+                    PlayerRules.refresh_seals("SelectTrickCard:Activate+100ms")
                 end)
             end,
         },
@@ -636,10 +630,8 @@ function PlayerRules.init()
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_SelectTrickCard.GA_MainGameState_SelectTrickCard_C:On End Skill Item Movie",
             pre = function() end,
             post = function()
-                ExecuteWithDelay(100, function()
-                    ExecuteInGameThread(function()
-                        PlayerRules.refresh_seals("SelectTrickCard:EndMovie+100ms")
-                    end)
+                ExecuteInGameThreadWithDelay(100, function()
+                    PlayerRules.refresh_seals("SelectTrickCard:EndMovie+100ms")
                 end)
             end,
         },
@@ -664,19 +656,19 @@ function PlayerRules.init()
     PlayerRules.try_attach_bp_hooks()
     pcall(function()
         RegisterHook("/Script/Engine.PlayerController:ClientRestart", function()
-            ExecuteWithDelay(500, function()
-                ExecuteInGameThread(function()
-                    PlayerRules.try_attach_bp_hooks()
-                end)
+            ExecuteInGameThreadWithDelay(500, function()
+                PlayerRules.try_attach_bp_hooks()
             end)
         end)
     end)
 
-    LoopAsync(1500, function()
-        if all_bp_hooked then return true end
-        ExecuteInGameThread(function()
-            PlayerRules.try_attach_bp_hooks()
-        end)
+    local retry_handle = nil
+    retry_handle = LoopInGameThreadWithDelay(1500, function()
+        if all_bp_hooked then
+            if retry_handle then pcall(CancelDelayedAction, retry_handle) end
+            return true
+        end
+        PlayerRules.try_attach_bp_hooks()
         return false
     end)
 
