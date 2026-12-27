@@ -15,6 +15,7 @@ local I18N = require("i18n")
 local UIHooks = require("ui_hooks")
 local FamHand = require("fam_hand")
 local PlayerRules = require("player_rules")
+local CustomCards = require("custom_cards")
 local HudUI = require("hud_ui")
 
 local HudFamHand = {}
@@ -150,6 +151,7 @@ local state = {
     vanilla_status_open = false,
     btn_layout_mode = nil,     -- "framed" (SelectTrickCard), "glass" (SelectGlassPlayer), "full" (SuggestChangeRules/PlayDrinkToBoard)
     modal_open = false,
+    steal_mode = false,        -- true when player activated Adrenaline and must pick a card to steal
     btn_visible = false,       -- logical target (true when button should be slid in)
     btn_hovered = false,
     back_hovered = false,
@@ -165,6 +167,7 @@ local state = {
     prev_btn_pressed = false,
     prev_back_pressed = false,
     prev_backdrop_pressed = false,
+    prev_card_pressed = false,
     pending_refresh = false,
     pending_destroy = false,
     is_hard_cached = nil,
@@ -589,6 +592,7 @@ function HudFamHand.destroy()
     displayed_cards = {}
 
     state.modal_open = false
+    state.steal_mode = false
     state.btn_visible = false
     state.vanilla_phase = 0
     state.vanilla_hc_avail = false
@@ -603,7 +607,98 @@ function HudFamHand.destroy()
     state.prev_btn_pressed = false
     state.prev_back_pressed = false
     state.prev_backdrop_pressed = false
+    state.prev_card_pressed = false
     state.native_cm_warned = false
+end
+
+local MOD_MARKER_TEXTS = {
+    ["Проверить руку Фамм"] = true,
+    ["Check Fam's hand"] = true,
+    ["Карты Фамм"] = true,
+    ["Fam's Cards"] = true,
+    ["Выберите карту для кражи"] = true,
+    ["Pick a card to steal"] = true,
+}
+
+local function cleanup_orphaned_mod_widgets()
+    -- Remove any duplicate bare UserWidgets left in the viewport by previous Lua VMs after Ctrl+R hot-reload.
+    local removed = 0
+    local my_btn_name = (btn_root and Helpers.is_valid(btn_root)) and Helpers.safe_name(btn_root) or ""
+    local my_modal_name = (modal_root and Helpers.is_valid(modal_root)) and Helpers.safe_name(modal_root) or ""
+    pcall(function()
+        local tbs = FindAllOf("TextBlock") or {}
+        local uws = FindAllOf("UserWidget") or {}
+        local uw_trees = {}
+        for _, w in ipairs(uws) do
+            if Helpers.is_valid(w) then
+                local wn = Helpers.safe_name(w)
+                if wn:find("^UserWidget ", 1) and wn ~= my_btn_name and wn ~= my_modal_name then
+                    local ok_vp, in_vp = pcall(function() return w:IsInViewport() end)
+                    if ok_vp and in_vp == true then
+                        local wt = Helpers.safe_get(w, "WidgetTree")
+                        if Helpers.is_valid(wt) then
+                            uw_trees[Helpers.safe_name(wt)] = w
+                        end
+                    end
+                end
+            end
+        end
+        if next(uw_trees) == nil then return end
+        local to_remove = {}
+        for _, tb in ipairs(tbs) do
+            if Helpers.is_valid(tb) then
+                local ok_t, txt = pcall(function() return tb:GetText():ToString() end)
+                if ok_t and txt and MOD_MARKER_TEXTS[txt] then
+                    local ok_o, outer = pcall(function() return tb:GetOuter() end)
+                    if ok_o and Helpers.is_valid(outer) then
+                        local owner = uw_trees[Helpers.safe_name(outer)]
+                        if owner then
+                            to_remove[Helpers.safe_name(owner)] = owner
+                        end
+                    end
+                end
+            end
+        end
+        for _, w in pairs(to_remove) do
+            pcall(function() w:RemoveFromParent() end)
+            removed = removed + 1
+        end
+    end)
+    if removed > 0 then
+        log(string.format("Cleaned up %d orphaned mod widget(s) from prior hot-reload.", removed))
+    end
+end
+
+local last_pause_check_clock = -1.0
+local cached_pause_open = false
+
+local function is_pause_menu_open()
+    local now = os.clock()
+    if last_pause_check_clock >= 0 and (now - last_pause_check_clock) < 0.15 then
+        return cached_pause_open
+    end
+    last_pause_check_clock = now
+    local open = false
+    pcall(function()
+        local menus = FindAllOf("BCS_GameMenuWidget") or {}
+        for _, m in ipairs(menus) do
+            if Helpers.is_valid(m) then
+                local mn = Helpers.safe_name(m)
+                if not mn:find("Default__", 1, true) then
+                    local ok_vp, in_vp = pcall(function() return m:IsInViewport() end)
+                    if ok_vp and in_vp == true then
+                        local ok_v, vis = pcall(function() return m:GetVisibility() end)
+                        if ok_v and vis ~= VIS_COLLAPSED and vis ~= VIS_HIDDEN then
+                            open = true
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    cached_pause_open = open
+    return open
 end
 
 local function build_widgets()
@@ -617,6 +712,7 @@ local function build_widgets()
         return true
     end
     HudFamHand.destroy()
+    cleanup_orphaned_mod_widgets()
 
     local pc = Helpers.get_player_controller()
     if not pc then return false, "PlayerController unavailable" end
@@ -1568,13 +1664,14 @@ local function should_button_be_visible()
     if not is_duel_allowed() then return false end
     if not state.btn_phase_allowed then return false end
     if state.modal_open or state.vanilla_status_open then return false end
+    if is_pause_menu_open() then return false end
     if Config.FAM_BTN_ONLY_HAND_CHECK then
         return (state.vanilla_phase == 3) or state.vanilla_hc_avail
     end
     return (state.vanilla_phase ~= 0) or state.vanilla_hc_avail
 end
 
-function HudFamHand.open_modal(source)
+function HudFamHand.open_modal(source, opts)
     if not is_duel_allowed() then return false, "not in Hard duel" end
     local ok, err = build_widgets()
     if not ok then return false, err end
@@ -1586,10 +1683,18 @@ function HudFamHand.open_modal(source)
         return false, tostring(pop_err)
     end
 
+    local is_steal = (opts and opts.steal_mode == true) or false
+    state.steal_mode = is_steal
+    if modal_header_tb and Helpers.is_valid(modal_header_tb) then
+        local hdr_txt = is_steal and I18N.t("hud_fam_steal_header") or I18N.t("hud_fam_cards")
+        pcall(function() modal_header_tb:SetText(FText(hdr_txt)) end)
+    end
+
     state.modal_open = true
     state.back_hovered = false
     state.prev_back_pressed = true
     state.prev_backdrop_pressed = true -- require fresh click after modal opens
+    state.prev_card_pressed = true     -- require fresh click before stealing a card
     state.btn_visible = false
     state.btn_hovered = false
     state.anim_active = false
@@ -1623,8 +1728,12 @@ end
 function HudFamHand.close_modal(source, skip_sc_query)
     if not state.modal_open then return false end
     state.modal_open = false
+    state.steal_mode = false
     state.back_hovered = false
     state.hovered_card_idx = 0
+    if modal_header_tb and Helpers.is_valid(modal_header_tb) then
+        pcall(function() modal_header_tb:SetText(FText(I18N.t("hud_fam_cards"))) end)
+    end
     if modal_root and Helpers.is_valid(modal_root) then
         pcall(function() modal_root:SetVisibility(VIS_COLLAPSED) end)
     end
@@ -1822,16 +1931,41 @@ local function poll_interactions()
     end
 
     local new_hov_idx = 0
+    local pressed_card_idx = 0
     local n = #displayed_cards
     for i = 1, n do
         local slot = card_slots[i]
         if slot and Helpers.is_valid(slot.btn) then
             local ok_h, hov = pcall(function() return slot.btn:IsHovered() end)
-            if ok_h and hov == true then
+            if ok_h and hov == true and new_hov_idx == 0 then
                 new_hov_idx = i
-                break
+            end
+            if state.steal_mode then
+                local ok_p, prs = pcall(function() return slot.btn:IsPressed() end)
+                if ok_p and prs == true and pressed_card_idx == 0 then
+                    pressed_card_idx = i
+                end
             end
         end
+    end
+    if state.steal_mode then
+        local any_pressed = (pressed_card_idx > 0)
+        if any_pressed and not state.prev_card_pressed and (now - state.last_click_clock) > 0.25 then
+            state.last_click_clock = now
+            state.prev_card_pressed = true
+            local pick_slot = pressed_card_idx
+            ExecuteInGameThreadAfterFrames(1, function()
+                local ok_st, st_res = pcall(CustomCards.play_adrenaline, pick_slot)
+                log(string.format("Adrenaline steal click [slot=%d] -> ok=%s (%s)",
+                    pick_slot, tostring(ok_st), tostring(st_res)))
+                HudFamHand.close_modal("adrenaline_stolen")
+                ExecuteInGameThreadAfterFrames(2, sync_player_card_cd_overlays)
+            end)
+            return
+        end
+        state.prev_card_pressed = any_pressed
+    else
+        state.prev_card_pressed = false
     end
     if new_hov_idx ~= state.hovered_card_idx then
         local old_idx = state.hovered_card_idx
@@ -2146,6 +2280,18 @@ function HudFamHand.init()
             ExecuteInGameThreadAfterFrames(1, sync_player_card_cd_overlays)
         end)
     end
+
+    -- Adrenaline (ID=301): open Fam's Cards modal in steal mode, or waste cleanly if empty
+    UIHooks.subscribe("player_adrenaline_played", function()
+        ExecuteInGameThreadAfterFrames(2, function()
+            if #FamHand.cards == 0 then
+                log(I18N.t("hud_adrenaline_wasted"))
+                pcall(CustomCards.play_adrenaline)
+                return
+            end
+            HudFamHand.open_modal("adrenaline_steal", { steal_mode = true })
+        end)
+    end)
 
     bp_hook_targets = {
         {

@@ -394,6 +394,15 @@ local function on_notify_trick_used(item_param)
         total_used_this_turn = PlayerRules.total_used_this_turn,
     })
 
+    if id == Config.SKILL_IDS.ADRENALINE then
+        log("ADRENALINE played -> emitting player_adrenaline_played.")
+        UIHooks.emit("player_adrenaline_played", {
+            skill_id = id,
+            round = PlayerRules.round_number,
+            turn_seq = PlayerRules.turn_seq,
+        })
+    end
+
     local cd = Config.COOLDOWN_TURNS[id]
     if cd and cd > 0 then
         local unlock_turn = PlayerRules.turn_seq + cd + 1

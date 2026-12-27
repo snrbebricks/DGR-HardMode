@@ -32,6 +32,7 @@ FamHand.forced_level = 0
 
 -- Cached SkillItemDataAssets by SkillItemID
 local skill_asset_cache = {}
+local custom_asset_registry = {} -- persists across reset_match() (e.g. runtime-injected Adrenaline ID=301)
 local drink_template_cache = {}
 
 local logger_fn = nil
@@ -93,9 +94,26 @@ function FamHand.get_pool_for_level(level)
     end
 end
 
+function FamHand.register_custom_asset(skill_id, asset)
+    local sid = tonumber(skill_id)
+    if not sid or sid <= 0 then return false end
+    if Helpers.is_valid(asset) then
+        custom_asset_registry[sid] = asset
+        skill_asset_cache[sid] = asset
+        return true
+    end
+    custom_asset_registry[sid] = nil
+    skill_asset_cache[sid] = nil
+    return false
+end
+
 function FamHand.get_skill_asset(skill_id)
     local sid = tonumber(skill_id)
     if not sid or sid <= 0 then return nil end
+    local custom = custom_asset_registry[sid]
+    if custom and Helpers.is_valid(custom) then
+        return custom
+    end
     local cached = skill_asset_cache[sid]
     if cached and Helpers.is_valid(cached) then
         return cached

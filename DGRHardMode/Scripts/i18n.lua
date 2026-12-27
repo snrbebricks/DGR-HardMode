@@ -73,6 +73,17 @@ I18N.STRINGS = {
         hud_deny_turn_cap = "Turn trick limit (%d/%d)",
         hud_deny_card_limit = "Per-turn card limit reached",
         hud_deny_low_glass = "Needs >= 2 free glasses",
+        card_adrenaline_name = "Adrenaline",
+        -- Per-rank descriptions for Adrenaline (edit here freely; Lv.1..3 stay "???" until MAX)
+        card_adrenaline_desc_lv1 = "???",
+        card_adrenaline_desc_lv2 = "???",
+        card_adrenaline_desc_lv3 = "???",
+        card_adrenaline_desc_lv4 = "Steal a chosen card from Femme's hand.",
+        card_adrenaline_desc = "Steal a chosen card from Femme's hand.",
+        card_adrenaline_unlock_req = "Unlock: max out Check, Double-Fist, and Cool Off.",
+        soul_dareka03_desc = 'The "Check," "Double-Fist," and "Cool Off" Drunken Deception cards will be enhanced, and the "Adrenaline" Drunken Deception card is unlocked. Their Lv. MAX effects become available once your intoxication is high enough.',
+        hud_fam_steal_header = "Pick a card to steal",
+        hud_adrenaline_wasted = "Adrenaline wasted — Femme's hand is empty",
     },
     ru = {
         mod_loaded = "[DGR-HardMode] Загружен v%s (язык: %s). Нажми ` (ё/Tilde) для консоли, команда 'dgr help'.",
@@ -138,6 +149,17 @@ I18N.STRINGS = {
         hud_deny_turn_cap = "Лимит трюков за ход (%d/%d)",
         hud_deny_card_limit = "Лимит карты за ход",
         hud_deny_low_glass = "Нужно >= 2 свободных рюмок",
+        card_adrenaline_name = "Адреналин",
+        -- Описания Адреналина по уровням (можно менять вручную прямо здесь; ур. 1-3 = "???")
+        card_adrenaline_desc_lv1 = "???",
+        card_adrenaline_desc_lv2 = "???",
+        card_adrenaline_desc_lv3 = "???",
+        card_adrenaline_desc_lv4 = "Украсть выбранную карту из руки Фамм.",
+        card_adrenaline_desc = "Украсть выбранную карту из руки Фамм.",
+        card_adrenaline_unlock_req = "Условие: прокачайте Проверка, Две руки и Охлаждение до MAX.",
+        soul_dareka03_desc = "Хмельные трюки «Проверка», «Две руки» и «Охлаждение» усиливаются, открывается хмельной трюк «Адреналин». В зависимости от опьянения открывается эффект ур. MAX.",
+        hud_fam_steal_header = "Выберите карту для кражи",
+        hud_adrenaline_wasted = "Адреналин сгорел — рука Фамм пуста",
     },
 }
 
