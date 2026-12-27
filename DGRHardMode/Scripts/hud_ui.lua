@@ -27,14 +27,35 @@ local all_bp_hooked = false
 local root_widget = nil
 local root_canvas = nil
 local turn_container = nil
+local turn_canvas_slot = nil
 local icon_player_img = nil
 local icon_player2_img = nil
 local icon_fam_img = nil
 local turn_pill_border = nil
 local turn_text_block = nil
 local trick_container = nil
+local trick_canvas_slot = nil
 local trick_text_block = nil
 local pip_slots = {} -- array of { on_w = widget, off_w = widget, border = widget }
+
+-- Per-phase CanvasPanelSlot coordinates (1920x1080):
+--   "framed"  = SelectTrickCard (gothic picture frame)
+--   "default" = all other duel phases (SuggestChangeRules / PlayDrinkToBoard / SelectGlass* / Cheer)
+local TURN_POS_DEFAULT    = { X = -20.0,  Y = 6.0   }
+local TURN_POS_FRAMED     = { X = -138.0, Y = 144.0 }
+local TRICK_POS_DEFAULT   = { X = 18.0,   Y = 0.0   }
+local TRICK_POS_FRAMED    = { X = 140.0,  Y = 0.0   }
+local LAYOUT_ANIM_SECONDS = 0.25
+
+local layout_anim = {
+    gen = 0,
+    active = false,
+    cur_turn_x = TURN_POS_DEFAULT.X,
+    cur_turn_y = TURN_POS_DEFAULT.Y,
+    cur_trick_x = TRICK_POS_DEFAULT.X,
+    cur_trick_y = TRICK_POS_DEFAULT.Y,
+    applied_framed = nil,
+}
 
 -- Phase 4: Bell of Confusion silent chime (UMediaPlayer + UMediaSoundComponent) & center-screen "ЕЩЕ ОДНУ" / "ONE MORE" splash (-10 deg)
 local bell_media_player = nil
@@ -54,7 +75,8 @@ local assets_dir = nil
 -- Tracked UI state
 local state = {
     in_duel = false,          -- true only while inside active battle states (not bar/menu/shop)
-    in_trick_phase = false,   -- true during Shuffle -> SelectTrickCard -> SelectGlass -> Cheer
+    in_trick_phase = false,   -- true during SelectTrickCard / SelectGlass (trick counter visible)
+    is_framed = false,        -- true strictly during SelectTrickCard (gothic picture frame)
     leader = "player",
     player_picked_glass = false,
     tricks_used = 0,
@@ -237,6 +259,9 @@ local function make_widget(class_path, outer)
 end
 
 function HudUI.destroy()
+    layout_anim.gen = layout_anim.gen + 1
+    layout_anim.active = false
+    layout_anim.applied_framed = nil
     bell_splash_gen = bell_splash_gen + 1
     bell_splash_active = false
     if bell_splash_widget and Helpers.is_valid(bell_splash_widget) then
@@ -251,16 +276,83 @@ function HudUI.destroy()
     root_widget = nil
     root_canvas = nil
     turn_container = nil
+    turn_canvas_slot = nil
     icon_player_img = nil
     icon_player2_img = nil
     icon_fam_img = nil
     turn_pill_border = nil
     turn_text_block = nil
     trick_container = nil
+    trick_canvas_slot = nil
     trick_text_block = nil
     pip_slots = {}
     state.visible = false
     state.suppressed = false
+end
+
+local function apply_slot_positions(tx, ty, cx, cy)
+    layout_anim.cur_turn_x = tx
+    layout_anim.cur_turn_y = ty
+    layout_anim.cur_trick_x = cx
+    layout_anim.cur_trick_y = cy
+    if turn_canvas_slot and Helpers.is_valid(turn_canvas_slot) then
+        pcall(function() turn_canvas_slot:SetPosition({ X = tx, Y = ty }) end)
+    end
+    if trick_canvas_slot and Helpers.is_valid(trick_canvas_slot) then
+        pcall(function() trick_canvas_slot:SetPosition({ X = cx, Y = cy }) end)
+    end
+end
+
+local function sync_hud_layout(instant)
+    local is_framed = (state.is_framed == true)
+    local tgt_t = is_framed and TURN_POS_FRAMED or TURN_POS_DEFAULT
+    local tgt_c = is_framed and TRICK_POS_FRAMED or TRICK_POS_DEFAULT
+
+    if not (turn_canvas_slot and Helpers.is_valid(turn_canvas_slot))
+        and not (trick_canvas_slot and Helpers.is_valid(trick_canvas_slot))
+    then
+        return
+    end
+
+    if instant or layout_anim.applied_framed == nil then
+        layout_anim.gen = layout_anim.gen + 1
+        layout_anim.active = false
+        layout_anim.applied_framed = is_framed
+        apply_slot_positions(tgt_t.X, tgt_t.Y, tgt_c.X, tgt_c.Y)
+        return
+    end
+
+    if layout_anim.applied_framed == is_framed then
+        return
+    end
+    layout_anim.applied_framed = is_framed
+    layout_anim.gen = layout_anim.gen + 1
+    local my_gen = layout_anim.gen
+    layout_anim.active = true
+
+    local start_tx = layout_anim.cur_turn_x
+    local start_ty = layout_anim.cur_turn_y
+    local start_cx = layout_anim.cur_trick_x
+    local start_cy = layout_anim.cur_trick_y
+    local start_clock = os.clock()
+
+    local step
+    step = function()
+        if not layout_anim.active or layout_anim.gen ~= my_gen then return end
+        local p = math.min(1.0, math.max(0.0, (os.clock() - start_clock) / LAYOUT_ANIM_SECONDS))
+        local e = p * p * (3.0 - 2.0 * p) -- smoothstep matching trigger button slide
+        local tx = start_tx + (tgt_t.X - start_tx) * e
+        local ty = start_ty + (tgt_t.Y - start_ty) * e
+        local cx = start_cx + (tgt_c.X - start_cx) * e
+        local cy = start_cy + (tgt_c.Y - start_cy) * e
+        apply_slot_positions(tx, ty, cx, cy)
+        if p < 1.0 then
+            ExecuteInGameThreadAfterFrames(1, step)
+        else
+            layout_anim.active = false
+        end
+    end
+    ExecuteInGameThreadAfterFrames(1, step)
 end
 
 local function build_hud()
@@ -416,13 +508,15 @@ local function build_hud()
             end
         end)
 
+        local init_turn_pos = state.is_framed and TURN_POS_FRAMED or TURN_POS_DEFAULT
         pcall(function()
             local cslot = canvas:AddChildToCanvas(t_root_ov)
             if Helpers.is_valid(cslot) then
                 cslot:SetAnchors({ Minimum = { X = 1.0, Y = 0.0 }, Maximum = { X = 1.0, Y = 0.0 } })
                 cslot:SetAlignment({ X = 1.0, Y = 0.0 })
-                cslot:SetPosition({ X = -20.0, Y = 6.0 })
+                cslot:SetPosition({ X = init_turn_pos.X, Y = init_turn_pos.Y })
                 cslot:SetAutoSize(true)
+                turn_canvas_slot = cslot
             end
         end)
     end
@@ -482,6 +576,7 @@ local function build_hud()
     end
 
     if c_host then
+        local init_trick_pos = state.is_framed and TRICK_POS_FRAMED or TRICK_POS_DEFAULT
         pcall(function()
             local cslot = canvas:AddChildToCanvas(c_host)
             if Helpers.is_valid(cslot) then
@@ -489,8 +584,9 @@ local function build_hud()
                 -- hidden automatically on PlayDrinkToBoard (where coins are shown) and during Cheer.
                 cslot:SetAnchors({ Minimum = { X = 0.0, Y = 0.42 }, Maximum = { X = 0.0, Y = 0.42 } })
                 cslot:SetAlignment({ X = 0.0, Y = 0.5 })
-                cslot:SetPosition({ X = 18.0, Y = 0.0 })
+                cslot:SetPosition({ X = init_trick_pos.X, Y = init_trick_pos.Y })
                 cslot:SetAutoSize(true)
+                trick_canvas_slot = cslot
             end
         end)
     end
@@ -514,6 +610,7 @@ local function build_hud()
     trick_text_block = c_tb
     pip_slots = built_pips
     state.visible = true
+    sync_hud_layout(true)
 
     log("Native UMG HUD constructed (GC-safe pinned textures, ZOrder=40, HitTestInvisible).")
     return true
@@ -615,12 +712,14 @@ function HudUI.refresh()
         end
     end
 
-    return true, string.format("duel=%s trickPhase=%s leader=%s picked=%s tricks=%d/%d",
-        tostring(state.in_duel), tostring(state.in_trick_phase),
+    sync_hud_layout(false)
+
+    return true, string.format("duel=%s trickPhase=%s framed=%s leader=%s picked=%s tricks=%d/%d",
+        tostring(state.in_duel), tostring(state.in_trick_phase), tostring(state.is_framed),
         state.leader, tostring(state.player_picked_glass), remaining, state.max_tricks)
 end
 
-local function set_duel_active(active, trick_phase)
+local function set_duel_active(active, trick_phase, framed)
     state.in_duel = active
     if trick_phase ~= nil then
         state.in_trick_phase = trick_phase
@@ -633,6 +732,11 @@ local function set_duel_active(active, trick_phase)
         state.in_trick_phase = false
         state.player_picked_glass = false
         state.tricks_used = 0
+    end
+    if framed ~= nil then
+        state.is_framed = (framed == true)
+    elseif not active or trick_phase == false then
+        state.is_framed = false
     end
     if not active then
         HudUI.destroy()
@@ -678,9 +782,9 @@ function HudUI.get_status_lines()
     end
     table.sort(tex_list)
     return {
-        string.format("--- HUD UI Status (Enabled=%s, Visible=%s, InDuel=%s, TrickPhase=%s, Lang=%s) ---",
+        string.format("--- HUD UI Status (Enabled=%s, Visible=%s, InDuel=%s, TrickPhase=%s, Framed=%s, Lang=%s) ---",
             tostring(Config.HUD_ENABLED), tostring(state.visible),
-            tostring(state.in_duel), tostring(state.in_trick_phase), I18N.get_language()),
+            tostring(state.in_duel), tostring(state.in_trick_phase), tostring(state.is_framed), I18N.get_language()),
         string.format("  RootValid=%s | FontCloned=%s | AssetsDir=%s",
             tostring(Helpers.is_valid(root_widget)),
             tostring(Helpers.is_valid(cached_font_obj)),
@@ -982,55 +1086,65 @@ function HudUI.init()
         {
             key = "HUD_SuggestChangeRules",
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_SuggestChangeRules.GA_MainGameState_SuggestChangeRules_C:K2_ActivateAbility",
-            pre = function() set_duel_active(true, false) end,
+            pre = function() set_duel_active(true, false, false) end,
         },
         {
             key = "HUD_PlayDrinkToBoard",
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_PlayDrinkToBoard.GA_MainGameState_PlayDrinkToBoard_C:K2_ActivateAbility",
-            pre = function() set_duel_active(true, false) end,
+            pre = function() set_duel_active(true, false, false) end,
         },
         {
             key = "HUD_SelectTrickCard",
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_SelectTrickCard.GA_MainGameState_SelectTrickCard_C:K2_ActivateAbility",
-            pre = function() set_duel_active(true, true) end,
+            pre = function() set_duel_active(true, true, true) end,
+        },
+        {
+            key = "HUD_SelectGlassPlayer",
+            path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_SelectGlassPlayer.GA_MainGameState_SelectGlassPlayer_C:K2_ActivateAbility",
+            pre = function() set_duel_active(true, true, false) end,
+        },
+        {
+            key = "HUD_SelectGlassBartender",
+            path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_SelectGlassBartender.GA_MainGameState_SelectGlassBartender_C:K2_ActivateAbility",
+            pre = function() set_duel_active(true, true, false) end,
         },
         {
             key = "HUD_Cheer",
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_Cheer.GA_MainGameState_Cheer_C:K2_ActivateAbilityFromEvent",
             pre = function()
                 hide_bell_splash()
-                set_duel_active(true, false)
+                set_duel_active(true, false, false)
             end,
         },
         {
             key = "HUD_DrawCard",
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_DrawCard.GA_MainGameState_DrawCard_C:K2_ActivateAbility",
-            pre = function() set_duel_active(true, false) end,
+            pre = function() set_duel_active(true, false, true) end,
         },
         {
             key = "HUD_BustBartender",
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_BustBartender.GA_MainGameState_BustBartender_C:K2_ActivateAbility",
-            pre = function() set_duel_active(false, false) end,
+            pre = function() set_duel_active(false, false, false) end,
         },
         {
             key = "HUD_BustPlayer",
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_BustPlayer.GA_MainGameState_BustPlayer_C:K2_ActivateAbility",
-            pre = function() set_duel_active(false, false) end,
+            pre = function() set_duel_active(false, false, false) end,
         },
         {
             key = "HUD_BustBoth",
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_BustBoth.GA_MainGameState_BustBoth_C:K2_ActivateAbility",
-            pre = function() set_duel_active(false, false) end,
+            pre = function() set_duel_active(false, false, false) end,
         },
         {
             key = "HUD_GameOver",
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_GameOver.GA_MainGameState_GameOver_C:K2_ActivateAbility",
-            pre = function() set_duel_active(false, false) end,
+            pre = function() set_duel_active(false, false, false) end,
         },
         {
             key = "HUD_OnEndMainGame",
             path = "/Game/Bacchus/Gameplay/MainGame/BP_MainGameDirector.BP_MainGameDirector_C:OnEndMainGame",
-            pre = function() set_duel_active(false, false) end,
+            pre = function() set_duel_active(false, false, false) end,
         },
     }
 
@@ -1066,7 +1180,7 @@ function HudUI.init()
         if Helpers.is_valid(gph) then
             local gl = Helpers.array_to_table(Helpers.safe_get(gph, "GlassesOnBoard"))
             if #gl > 0 then
-                set_duel_active(true, true)
+                set_duel_active(true, true, true)
             end
         end
     end)
