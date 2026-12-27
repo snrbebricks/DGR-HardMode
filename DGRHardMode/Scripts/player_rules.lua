@@ -401,6 +401,13 @@ local function on_notify_trick_used(item_param)
             round = PlayerRules.round_number,
             turn_seq = PlayerRules.turn_seq,
         })
+    elseif id == Config.SKILL_IDS.LIVER_SHOT then
+        log("LIVER_SHOT played -> emitting player_liver_shot_played.")
+        UIHooks.emit("player_liver_shot_played", {
+            skill_id = id,
+            round = PlayerRules.round_number,
+            turn_seq = PlayerRules.turn_seq,
+        })
     end
 
     local cd = Config.COOLDOWN_TURNS[id]

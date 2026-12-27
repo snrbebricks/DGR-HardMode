@@ -1,7 +1,7 @@
 -- DGR-HardMode configuration
 local Config = {
     MOD_NAME = "DGR-HardMode",
-    MOD_VERSION = "1.0.11",
+    MOD_VERSION = "1.1.0",
 
     -- Only apply gameplay difficulty changes on Hard difficulty (EBCS_Difficulty.Hard == 1).
     -- Dev console and diagnostics work regardless of difficulty.
@@ -61,6 +61,7 @@ local Config = {
         HEAVY_DRUNK_3 = 203,
         HEAVY_DRUNK_4 = 204,
         ADRENALINE = 301,
+        LIVER_SHOT = 302,
     },
 
     SKILL_NAMES = {
@@ -83,6 +84,7 @@ local Config = {
         [203] = "Heavy Drunk Lv.3",
         [204] = "Heavy Drunk MAX",
         [301] = "Adrenaline",
+        [302] = "Liver Shot",
     },
 
     -- Passive BuffDebuff (SkillType=2) alcohol offsets
@@ -108,6 +110,7 @@ local Config = {
         [7] = { 1, 13, 25, 37 },
         [8] = { 2, 14, 26, 38 },
         [301] = { 38, 38, 38, 38 },
+        [302] = { 1, 13, 25, 37 },
     },
 
     -- Custom player cards injected into standard card pool (v1.0.2: Adrenaline only)
@@ -117,6 +120,34 @@ local Config = {
     ADRENALINE_DRAW_WEIGHT = 8,
     ADRENALINE_ICON_FILE = "adrenaline_card_lv4.png",
     ADRENALINE_REQUIRED_ALCOHOL = 38,
+
+    -- Liver Shot (ID=302): unlocked when Doping (ID=7) reaches MAX; 10% chance to replace Doping when drawn
+    LIVER_SHOT_ENABLED = true,
+    LIVER_SHOT_REPLACE_CHANCE = 0.10,
+    LIVER_SHOT_ICON_FILE = "liver_shot_card_lv4.png",
+    LIVER_SHOT_ICON_FILES = {
+        "liver_shot_card_lv1.png",
+        "liver_shot_card_lv2.png",
+        "liver_shot_card_lv3.png",
+        "liver_shot_card_lv4.png",
+    },
+    LIVER_SHOT_REQUIRED_ALCOHOL = 1,
+
+    -- TrickList ("Хмельной трюк") standard-cards dividing frame & Liver Shot offset (1920x1080)
+    TRICKLIST_STD_FRAME_FILE = "tricklist_std_frame.png",
+    TRICKLIST_STD_HEADING_FILE = "tricklist_std_heading.png",
+    TRICKLIST_CANVAS_OFFSET_X = 130, -- WB_TrickList inner CanvasPanel origin offset in 1920x1080 screen space
+    TRICKLIST_CANVAS_OFFSET_Y = 143,
+    TRICKLIST_STD_FRAME_X = 212,
+    TRICKLIST_STD_FRAME_Y = 152,
+    TRICKLIST_STD_FRAME_W = 862,
+    TRICKLIST_STD_FRAME_H = 339,
+    TRICKLIST_STD_HEADING_X = 432,
+    TRICKLIST_STD_HEADING_Y = 130,
+    TRICKLIST_STD_HEADING_W = 420,
+    TRICKLIST_STD_HEADING_H = 44,
+    TRICKLIST_STD_HEADING_FONT_SIZE = 20,
+    TRICKLIST_LIVER_SHOT_GAP_EXTRA = 27,
 
     -- Drink asset paths (from live dump [6])
     DRINK_WATER_PATH = "/Game/Bacchus/Gameplay/MainGame/Drink/DA_Drink_0030.DA_Drink_0030",

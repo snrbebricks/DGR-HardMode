@@ -43,8 +43,8 @@ local pip_slots = {} -- array of { on_w = widget, off_w = widget, border = widge
 --   "default" = all other duel phases (SuggestChangeRules / PlayDrinkToBoard / SelectGlass* / Cheer)
 local TURN_POS_DEFAULT    = { X = -20.0,  Y = 6.0   }
 local TURN_POS_FRAMED     = { X = -138.0, Y = 144.0 }
-local TRICK_POS_DEFAULT   = { X = 18.0,   Y = 0.0   }
-local TRICK_POS_FRAMED    = { X = 140.0,  Y = 0.0   }
+local TRICK_POS_DEFAULT   = { X = 18.0,   Y = 46.0  }
+local TRICK_POS_FRAMED    = { X = 140.0,  Y = 46.0  }
 local LAYOUT_ANIM_SECONDS = 0.25
 
 local layout_anim = {

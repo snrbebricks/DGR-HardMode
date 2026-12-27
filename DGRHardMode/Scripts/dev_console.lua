@@ -47,7 +47,7 @@ local HELP_LINES = {
     "  turn_state                   - Show alternating turn order, leader & locked glasses",
     "  tm_toggle <0|1>              - Enable/disable Step 2B TurnManager",
     "  tm_force_leader <player|fam> - Force next turn leader for testing",
-    "  play_badbuzz [rank 1-4]      - Play Bad Buzz analog (break 1 random Fam card + Heavy Drunk)",
+    "  play_badbuzz [rank 1-4]      - Play Liver Shot / Bad Buzz (alias: play_livershot; break 1 random Fam card + Heavy Drunk)",
     "  play_adrenaline [slot]       - Play Adrenaline (steal chosen Fam card; wasted if empty)",
     "  fam_inspect                  - Trigger Fam hand inspect panel & UIHooks event",
     "  hud_status                   - Show native UMG HUD status, font & loaded textures",
@@ -557,7 +557,7 @@ function DevConsole.execute_params(parameters, ar, echo_cmd)
             else
                 out("ERR: test_bell failed to add Bell card: " .. tostring(add_err))
             end
-        elseif subcmd == "play_badbuzz" or subcmd == "badbuzz" then
+        elseif subcmd == "play_badbuzz" or subcmd == "badbuzz" or subcmd == "play_livershot" or subcmd == "livershot" then
             local ok_bb, res = CustomCards.play_badbuzz(sliced[2])
             out((ok_bb and "OK: " or "ERR: ") .. tostring(res))
         elseif subcmd == "play_adrenaline" or subcmd == "adrenaline" then
