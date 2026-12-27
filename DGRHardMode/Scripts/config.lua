@@ -1,7 +1,7 @@
 -- DGR-HardMode configuration
 local Config = {
     MOD_NAME = "DGR-HardMode",
-    MOD_VERSION = "1.0.7",
+    MOD_VERSION = "1.0.11",
 
     -- Only apply gameplay difficulty changes on Hard difficulty (EBCS_Difficulty.Hard == 1).
     -- Dev console and diagnostics work regardless of difficulty.
@@ -107,13 +107,16 @@ local Config = {
         [6] = { 2, 14, 26, 38 },
         [7] = { 1, 13, 25, 37 },
         [8] = { 2, 14, 26, 38 },
-        [301] = { 2, 14, 26, 38 },
+        [301] = { 38, 38, 38, 38 },
     },
 
     -- Custom player cards injected into standard card pool (v1.0.2: Adrenaline only)
     ADRENALINE_ENABLED = true,
+    -- nil = auto equal share with vanilla standard cards on each drink (avg AdditionalSkills weight);
+    -- set a positive number to override relative weight explicitly.
+    ADRENALINE_DRAW_WEIGHT = 8,
     ADRENALINE_ICON_FILE = "adrenaline_card_lv4.png",
-    ADRENALINE_REQUIRED_ALCOHOL = 2,
+    ADRENALINE_REQUIRED_ALCOHOL = 38,
 
     -- Drink asset paths (from live dump [6])
     DRINK_WATER_PATH = "/Game/Bacchus/Gameplay/MainGame/Drink/DA_Drink_0030.DA_Drink_0030",

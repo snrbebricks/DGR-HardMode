@@ -6,8 +6,9 @@
 -- Locking:
 --   - Once a glass is picked (by Player or Fam), it is locked for the rest of the turn
 --     (bSelectableByScript=false, unregistered from BCS_ActorSelectionSubsystem, snapshot-guarded).
--- Empty board after Breakthrough:
---   - If saw_glasses_this_turn and #GlassesOnBoard == 0 -> skip Cheer! via RestartRoundForDraw().
+-- Empty board / both Breakthrough skip:
+--   - If saw_glasses_this_turn and (#GlassesOnBoard == 0 or both skipped) -> skip Cheer cleanly
+--     to GA_MainGameState_DrawCard_C (NEVER RestartRoundForDraw, which resets the whole round!).
 local Config = require("config")
 local Helpers = require("helpers")
 local UIHooks = require("ui_hooks")
@@ -314,7 +315,9 @@ function TurnManager.on_new_turn()
     })
 end
 
-function TurnManager.check_empty_board(reason)
+local DRAW_CARD_STATE_PATH = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_DrawCard.GA_MainGameState_DrawCard_C"
+
+function TurnManager.check_empty_board(reason, active_ability)
     if not is_allowed_now() then return false end
     if reason == "Cheer" or TurnManager.took_glass_this_turn then return false end
     if not TurnManager.saw_glasses_this_turn then return false end
@@ -337,7 +340,7 @@ function TurnManager.check_empty_board(reason)
     if #all_glasses > 0 and not both_skipped then return false end
 
     TurnManager.empty_board_skipped_turn = TurnManager.turn_seq
-    log(string.format("%s detected [%s] (Turn#%d Round %d) -> skipping Cheer! Calling RestartRoundForDraw().",
+    log(string.format("%s detected [%s] (Turn#%d Round %d) -> skipping Cheer cleanly to DrawCard (keeping current round & alcohol)!",
         both_skipped and "BOTH SKIPPED (0 selected glasses)" or "EMPTY BOARD",
         tostring(reason), TurnManager.turn_seq, TurnManager.round_number))
     UIHooks.emit("cheer_skipped_draw", {
@@ -345,13 +348,50 @@ function TurnManager.check_empty_board(reason)
         turn_seq = TurnManager.turn_seq,
         reason = tostring(reason),
     })
-    local ok, err = pcall(function()
-        sub:RestartRoundForDraw()
+
+    local ab = unwrap_val(active_ability)
+    -- Advance to GA_MainGameState_DrawCard_C on next frame (preserving round, alcohol & hands).
+    -- Never call sub:RestartRoundForDraw(), which reloads the entire round from 0 alcohol!
+    ExecuteInGameThreadAfterFrames(1, function()
+        local cur_sub = Helpers.get_main_game_subsystem() or sub
+        if cur_sub and Helpers.is_valid(cur_sub) then
+            pcall(function() cur_sub:ReturnPlayerDrinksToDeck() end)
+        end
+        local transitioned = false
+        if ab and Helpers.is_valid(ab) and reason == "SelectedGlassBoth" then
+            local ok_t, err_t = pcall(function() ab:TransitionToNextState() end)
+            if ok_t then
+                transitioned = true
+                log("Transitioned SelectedGlassBoth -> NextState (DrawCard) cleanly.")
+            else
+                log("WARN: SelectedGlassBoth:TransitionToNextState failed: " .. tostring(err_t))
+            end
+        end
+        if not transitioned and cur_sub and Helpers.is_valid(cur_sub) then
+            local dc_cls = nil
+            pcall(function() dc_cls = StaticFindObject(DRAW_CARD_STATE_PATH) end)
+            if not Helpers.is_valid(dc_cls) then
+                pcall(function() dc_cls = LoadAsset(DRAW_CARD_STATE_PATH) end)
+            end
+            local lib = nil
+            pcall(function() lib = StaticFindObject("/Script/Bacchus.Default__BCS_AbilitySystemFunctionLibrary") end)
+            if Helpers.is_valid(dc_cls) and Helpers.is_valid(lib) then
+                local ok_dc, err_dc = pcall(function()
+                    lib:GiveAbilityAndActivateOnceOnDirector(cur_sub, dc_cls, {})
+                end)
+                if ok_dc then
+                    transitioned = true
+                    log("Activated GA_MainGameState_DrawCard_C directly via AbilitySystemFunctionLibrary.")
+                else
+                    log("ERR: GiveAbilityAndActivateOnceOnDirector(DrawCard) failed: " .. tostring(err_dc))
+                end
+            else
+                log(string.format("ERR: Cannot advance to DrawCard (dc_cls=%s, lib=%s)",
+                    tostring(Helpers.is_valid(dc_cls)), tostring(Helpers.is_valid(lib))))
+            end
+        end
     end)
-    if not ok then
-        log("ERR: RestartRoundForDraw failed: " .. tostring(err))
-    end
-    return ok
+    return true
 end
 
 -- Honest glass pick for Fam when she leads (never peeks at unknown DrinkData!)
@@ -971,12 +1011,12 @@ function TurnManager.init()
         {
             key = "TM_SelectedGlassBoth",
             path = "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_SelectedGlassBoth.GA_MainGameState_SelectedGlassBoth_C:K2_ActivateAbility",
-            pre = function()
+            pre = function(self_param)
                 if not is_allowed_now() then return end
                 TurnManager.in_select_glass_player = false
                 FamAI.flush_breaking_glasses("SelectedGlassBoth")
                 TurnManager.sync_fam_glasses("SelectedGlassBoth")
-                TurnManager.check_empty_board("SelectedGlassBoth")
+                TurnManager.check_empty_board("SelectedGlassBoth", self_param)
             end,
         },
         {

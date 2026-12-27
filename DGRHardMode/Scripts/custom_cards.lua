@@ -40,6 +40,16 @@ local tricklist_click_handle = nil
 local MAX_TRICKLIST_ATTEMPTS = 3
 local TRICKLIST_RETRY_DELAY_SEC = 1.5
 local MAX_BACK_TEX_RETRIES = 2
+local adrenaline_pool_mode = nil -- nil | "native_array" | "draw_hook"
+local adrenaline_pool_attempted = false
+local in_draw_card_state = false
+local draw_card_started_at = -1.0
+local draw_card_random_calls = 0
+local draw_pool_skip_logged = false
+
+-- Reusable registry for custom cards participating in the standard turn-end draw pool
+-- (hooked into UBCS_DrinkDataAsset:GetAdditionalSkillRandom for 100% native WB DrawCard animation).
+CustomCards.standard_draw_pool = {}
 
 -- Forward declaration so helpers above can call log() safely
 local function log(msg)
@@ -208,6 +218,40 @@ function CustomCards.get_adrenaline_rank_texts()
     }
 end
 
+local function try_add_to_unlocked_pool(prog, inst, sid)
+    local arr = Helpers.safe_get(prog, "UnlockedSkillItems")
+    if tarray_contains_skill_id(arr, sid) then
+        adrenaline_pool_mode = "native_array"
+        return true, "already_in_pool", nil
+    end
+    if not arr then
+        return false, "no_array", "UnlockedSkillItems is nil"
+    end
+
+    -- Attempt A1: standard RE-UE4SS TArray:Add()
+    local ok1, err1 = pcall(function() arr:Add(inst) end)
+    if ok1 and tarray_contains_skill_id(Helpers.safe_get(prog, "UnlockedSkillItems"), sid) then
+        adrenaline_pool_mode = "native_array"
+        return true, "tarray_add", nil
+    end
+
+    -- Attempt A2: write at index GetArrayNum() + 1 (in case :Add throws on UE 5.8 TArray<UObject*>)
+    local ok2, err2 = pcall(function()
+        local n = arr:GetArrayNum()
+        arr[n + 1] = inst
+    end)
+    if ok2 and tarray_contains_skill_id(Helpers.safe_get(prog, "UnlockedSkillItems"), sid) then
+        adrenaline_pool_mode = "native_array"
+        return true, "tarray_index_append", nil
+    end
+
+    -- Fallback to native GetAdditionalSkillRandom standard-draw pool hook
+    adrenaline_pool_mode = "draw_hook"
+    local err_detail = string.format("Add(%s: %s) | Index(%s: %s)",
+        tostring(ok1), tostring(err1), tostring(ok2), tostring(err2))
+    return false, "draw_hook", err_detail
+end
+
 function CustomCards.ensure_adrenaline_registered(reason)
     if not Config.ADRENALINE_ENABLED then return false, "ADRENALINE_ENABLED=false" end
     local prog = Helpers.get_progress_subsystem()
@@ -225,13 +269,23 @@ function CustomCards.ensure_adrenaline_registered(reason)
     if asset_ok and same_prog and tex_ok then
         local in_unlocked = tarray_contains_skill_id(Helpers.safe_get(prog, "UnlockedSkillItems"), sid)
         if unlocked_ok and not in_unlocked then
-            local ok_re = pcall(function() prog.UnlockedSkillItems:Add(adrenaline_asset) end)
+            if adrenaline_pool_mode == "draw_hook" and adrenaline_pool_attempted then
+                return true, "draw_hook_active"
+            end
+            adrenaline_pool_attempted = true
+            local ok_re, how_re, err_re = try_add_to_unlocked_pool(prog, adrenaline_asset, sid)
             pcall(function() prog.SkillItemCache:Add(sid, adrenaline_asset) end)
             FamHand.register_custom_asset(sid, adrenaline_asset)
             adrenaline_last_unlocked = true
-            log(string.format("Adrenaline (ID=%d) UNLOCKED into standard pool! [%s] (%s, ok=%s)",
-                sid, tostring(reason or "sync"), unlock_info, tostring(ok_re)))
-            return ok_re, "unlocked"
+            if ok_re then
+                log(string.format("Adrenaline (ID=%d) UNLOCKED into standard pool via %s! [%s] (%s)",
+                    sid, how_re, tostring(reason or "sync"), unlock_info))
+            else
+                log(string.format(
+                    "Adrenaline (ID=%d) UnlockedSkillItems insert unavailable (%s) -> using standard_draw_pool hook [%s] (%s)",
+                    sid, tostring(err_re), tostring(reason or "sync"), unlock_info))
+            end
+            return ok_re, how_re
         elseif unlocked_ok ~= adrenaline_last_unlocked then
             adrenaline_last_unlocked = unlocked_ok
             log(string.format("Adrenaline (ID=%d) unlock state -> %s (%s)", sid, tostring(unlocked_ok), unlock_info))
@@ -292,8 +346,8 @@ function CustomCards.ensure_adrenaline_registered(reason)
         I18N.t("card_adrenaline_desc_lv4") or "Steal a chosen card from Femme's hand.",
     }
 
-    local req_base = Config.ADRENALINE_REQUIRED_ALCOHOL or 2
-    local req_ranks = Config.FALLBACK_RANK_REQ[sid] or { 2, 14, 26, 38 }
+    local req_base = Config.ADRENALINE_REQUIRED_ALCOHOL or 38
+    local req_ranks = Config.FALLBACK_RANK_REQ[sid] or { 38, 38, 38, 38 }
     local draw_rate = Helpers.safe_get(check_asset, "RandomDrawRate")
     local draw_decay = Helpers.safe_get(check_asset, "HandCountDrawDecay")
 
@@ -309,6 +363,7 @@ function CustomCards.ensure_adrenaline_registered(reason)
         inst.Icon = adrenaline_tex
         inst.RequiredAlcohol = req_base
         inst.bRequiredAlcoholIsPercentage = false
+        inst.RankRequiredAlcoholMode = 0 -- EBCS_RankRequiredAlcoholMode::Fixed
         if draw_rate ~= nil then inst.RandomDrawRate = draw_rate end
         if draw_decay ~= nil then inst.HandCountDrawDecay = draw_decay end
     end)
@@ -356,12 +411,18 @@ function CustomCards.ensure_adrenaline_registered(reason)
         end
     end
 
+    local rra_diag = "n/a"
     pcall(function()
         local rra = inst.RankRequiredAlcohol
         if rra and rra.GetArrayNum and rra:GetArrayNum() >= 4 then
             for i = 1, 4 do
                 rra[i] = req_ranks[i]
             end
+            local rb = {}
+            for i = 1, 4 do
+                rb[#rb + 1] = tostring(rra[i])
+            end
+            rra_diag = table.concat(rb, ",")
         end
     end)
 
@@ -589,8 +650,15 @@ function CustomCards.ensure_adrenaline_registered(reason)
     local ok_cache = pcall(function() prog.SkillItemCache:Add(sid, inst) end)
     local already_in_unlocked = tarray_contains_skill_id(Helpers.safe_get(prog, "UnlockedSkillItems"), sid)
     local ok_unlock = already_in_unlocked
+    local unlock_how = already_in_unlocked and "already_in_pool" or "locked"
+    local unlock_err = nil
     if unlocked_ok and not already_in_unlocked then
-        ok_unlock = pcall(function() prog.UnlockedSkillItems:Add(inst) end)
+        adrenaline_pool_attempted = true
+        ok_unlock, unlock_how, unlock_err = try_add_to_unlocked_pool(prog, inst, sid)
+        if not ok_unlock then
+            log(string.format("Adrenaline (ID=%d) UnlockedSkillItems insert unavailable (%s) -> standard_draw_pool hook armed.",
+                sid, tostring(unlock_err)))
+        end
     end
     adrenaline_last_unlocked = unlocked_ok
 
@@ -607,14 +675,18 @@ function CustomCards.ensure_adrenaline_registered(reason)
     local has_usable = Helpers.safe_get(inst, function(o) return o:HasUsableTrick() end)
     local final_in_unlocked = tarray_contains_skill_id(Helpers.safe_get(prog, "UnlockedSkillItems"), sid)
     local saved_r = Helpers.safe_get(prog, function(o) return o:GetSkillRank(sid) end)
+    local eff_req = lib and Helpers.safe_get(lib, function(o)
+        return o:GetEffectiveTrickRequiredAlcohol(Helpers.get_main_game_subsystem() or prog, inst)
+    end)
 
     if not adrenaline_diag_logged then
         adrenaline_diag_logged = true
         log(string.format(
-            "Registered Adrenaline (ID=%d) [%s] | unlocked=%s (%s) inPool=%s (addOk=%s) cacheOk=%s rank=%s/%s | drawRate=%s decay=%s | descImg=%s | sdm=%d rdm=%d icons=%d descOk=%d effCleared=%d ranksPatched=%d | HasUsableTrick=%s",
+            "Registered Adrenaline (ID=%d) [%s] | unlocked=%s (%s) inPool=%s (addOk=%s) cacheOk=%s rank=%s/%s | reqAlc=%d rra=[%s] effReq=%s | drawRate=%s decay=%s | descImg=%s | sdm=%d rdm=%d icons=%d descOk=%d effCleared=%d ranksPatched=%d | HasUsableTrick=%s",
             sid, tostring(reason or "init"), tostring(unlocked_ok), unlock_info,
             tostring(final_in_unlocked), tostring(ok_unlock),
             tostring(ok_cache), tostring(saved_r), tostring(max_r),
+            req_base, rra_diag, tostring(eff_req),
             tostring(draw_rate), tostring(draw_decay), desc_img_state,
             sdm_seen, rdm_seen, icons_patched, descs_patched, effects_cleared, ranks_patched, tostring(has_usable)
         ))
@@ -891,7 +963,16 @@ end
 
 function CustomCards.get_hook_status()
     local lines = { "--- CustomCards Hook Status ---" }
-    for _, k in ipairs({ "StatusCheck_OpenStatus", "StatusCheck_OpenHand", "StatusCheck_Close" }) do
+    for _, k in ipairs({
+        "StatusCheck_OpenStatus",
+        "StatusCheck_OpenHand",
+        "StatusCheck_Close",
+        "Drink_GetAdditionalSkillRandom",
+        "Drink_GetAdditionalSkills",
+        "DrawCard_Activate",
+        "DrawCard_End",
+        "DrawCard_OnDrawed",
+    }) do
         lines[#lines + 1] = string.format("  %s = %s", k, tostring(hooked[k] == true))
     end
     lines[#lines + 1] = string.format("  StatusCheck_Poller = active (open=%s)", tostring(last_status_open))
@@ -932,6 +1013,12 @@ local function clear_caches()
     adrenaline_diag_logged = false
     early_return_miss_logged = false
     soul_dareka03_patched_lang = nil
+    adrenaline_pool_mode = nil
+    adrenaline_pool_attempted = false
+    in_draw_card_state = false
+    draw_card_started_at = -1.0
+    draw_card_random_calls = 0
+    draw_pool_skip_logged = false
     patched_tricklists = {}
     tricklist_diag_logged = {}
     tricklist_attempts = {}
@@ -1012,7 +1099,7 @@ local function sync_patched_tricklists(pc, is_unlocked_override)
                         local I18N = require("i18n")
                         local tl = entry.tl
                         local rank_descs = CustomCards.get_adrenaline_rank_texts()
-                        local reqs = Config.FALLBACK_RANK_REQ[Config.SKILL_IDS.ADRENALINE] or { 2, 14, 26, 38 }
+                        local reqs = Config.FALLBACK_RANK_REQ[Config.SKILL_IDS.ADRENALINE] or { 38, 38, 38, 38 }
                         local labels = { "ур. 1", "ур. 2", "ур. 3", "ур. MAX" }
                         if I18N.get_language() == "en" then
                             labels = { "Lv. 1", "Lv. 2", "Lv. 3", "MAX" }
@@ -1024,9 +1111,10 @@ local function sync_patched_tricklists(pc, is_unlocked_override)
                             if Helpers.is_valid(p) then
                                 local rname = string.format("%s %s", cname, labels[i])
                                 local desc = rank_descs[i] or "???"
+                                local req_val = (i < 4) and "???" or tostring(reqs[i] or 38)
                                 local req_txt = (I18N.get_language() == "en")
-                                    and string.format("Required alcohol : %d", reqs[i])
-                                    or string.format("Требуемый уровень опьянения : %d", reqs[i])
+                                    and string.format("Required alcohol : %s", req_val)
+                                    or string.format("Требуемый уровень опьянения : %s", req_val)
                                 p:SetContent(FText(rname), FText(desc), FText(req_txt), false)
                             end
                         end
@@ -1279,9 +1367,214 @@ local function poll_status_check()
     end
 end
 
+local function unwrap_param(p)
+    if type(p) == "userdata" then
+        local ok, inner = pcall(function() return p:get() end)
+        if ok and inner ~= nil then return inner end
+    end
+    return p
+end
+
+-- Register a custom card to compete in the standard turn-end draw pool (UBCS_DrinkDataAsset:GetAdditionalSkillRandom).
+-- Spec: { id=int, name=string, weight=number|nil, is_enabled=fn()->bool, is_unlocked=fn(prog)->bool, get_asset=fn()->asset }
+function CustomCards.register_standard_draw_card(spec)
+    if type(spec) ~= "table" or spec.id == nil or type(spec.get_asset) ~= "function" then
+        return false, "invalid standard_draw_card spec"
+    end
+    local entry = {
+        id = spec.id,
+        name = tostring(spec.name or ("Card_" .. tostring(spec.id))),
+        weight = spec.weight,
+        is_enabled = (type(spec.is_enabled) == "function") and spec.is_enabled or function() return true end,
+        is_unlocked = (type(spec.is_unlocked) == "function") and spec.is_unlocked or function() return true end,
+        get_asset = spec.get_asset,
+    }
+    for i, existing in ipairs(CustomCards.standard_draw_pool) do
+        if existing.id == entry.id then
+            CustomCards.standard_draw_pool[i] = entry
+            return true, "replaced"
+        end
+    end
+    CustomCards.standard_draw_pool[#CustomCards.standard_draw_pool + 1] = entry
+    return true, "registered"
+end
+
+local function on_drink_get_additional_skill_random_post(self_param, world_ctx_param)
+    draw_card_random_calls = draw_card_random_calls + 1
+
+    local allowed, deny_reason = is_allowed_now()
+    if not allowed then
+        if not draw_pool_skip_logged then
+            draw_pool_skip_logged = true
+            log(string.format("[DRAW-POOL] GetAdditionalSkillRandom skipped (%s)", tostring(deny_reason)))
+        end
+        return nil
+    end
+
+    local drink = unwrap_param(self_param)
+    local wctx = unwrap_param(world_ctx_param)
+    if not Helpers.is_valid(drink) then
+        return nil
+    end
+
+    -- Guard against non-player callers (Femme/Bartender uses her own deck, guard just in case).
+    if Helpers.is_valid(wctx) then
+        local wn = string.lower(Helpers.safe_name(wctx))
+        if wn:find("bartender", 1, true) or wn:find("fam", 1, true) then
+            return nil
+        end
+    end
+
+    local skills = Helpers.array_to_table(Helpers.safe_get(drink, "AdditionalSkills"))
+    if #skills == 0 then
+        -- Water / drinks with no standard card slot must never be overridden.
+        return nil
+    end
+
+    local vanilla_w = 0
+    local valid_van = 0
+    for _, ws in ipairs(skills) do
+        local ok_w, wv = pcall(function() return tonumber(ws.Weight) end)
+        if ok_w and wv and wv > 0 then
+            vanilla_w = vanilla_w + wv
+            valid_van = valid_van + 1
+        end
+    end
+    if vanilla_w <= 0 then
+        vanilla_w = #skills * 100
+        valid_van = #skills
+    end
+
+    local prog = Helpers.get_progress_subsystem()
+    local eligible = {}
+    local custom_w = 0
+    for _, entry in ipairs(CustomCards.standard_draw_pool) do
+        local en_ok, en_val = pcall(entry.is_enabled)
+        if en_ok and en_val ~= false then
+            local ul_ok, ul_val = pcall(entry.is_unlocked, prog)
+            if ul_ok and ul_val == true then
+                local ga_ok, asset = pcall(entry.get_asset)
+                if ga_ok and Helpers.is_valid(asset) then
+                    local w = (type(entry.weight) == "number" and entry.weight > 0)
+                        and entry.weight
+                        or (vanilla_w / math.max(1, valid_van))
+                    custom_w = custom_w + w
+                    eligible[#eligible + 1] = {
+                        entry = entry,
+                        asset = asset,
+                        weight = w,
+                    }
+                end
+            end
+        end
+    end
+
+    if #eligible == 0 then
+        return nil
+    end
+
+    local total_w = vanilla_w + custom_w
+    local r = math.random() * total_w
+    local drink_id = tonumber(Helpers.safe_get(drink, "DrinkID")) or -1
+    local has_sp = Helpers.is_valid(Helpers.safe_get(drink, "AdditionalSpecialSkill"))
+
+    if r < vanilla_w then
+        log(string.format("[DRAW-POOL] GetAdditionalSkillRandom(DrinkID=%d, hasSp=%s, inDraw=%s) -> vanilla (roll=%.1f/%.1f, vanW=%d, cusW=%.1f)",
+            drink_id, tostring(has_sp), tostring(in_draw_card_state), r, total_w, vanilla_w, custom_w))
+        return nil
+    end
+
+    local target = r - vanilla_w
+    local acc = 0
+    local chosen = eligible[#eligible]
+    for _, cand in ipairs(eligible) do
+        acc = acc + cand.weight
+        if acc >= target then
+            chosen = cand
+            break
+        end
+    end
+
+    log(string.format("[DRAW-POOL] GetAdditionalSkillRandom(DrinkID=%d, hasSp=%s, inDraw=%s) -> OVERRIDE %s (ID=%d) (roll=%.1f/%.1f, vanW=%d, cusW=%.1f)",
+        drink_id, tostring(has_sp), tostring(in_draw_card_state),
+        chosen.entry.name, tonumber(chosen.entry.id) or -1, r, total_w, vanilla_w, custom_w))
+    return chosen.asset
+end
+
+local function attach_draw_pool_hooks()
+    try_hook(
+        "Drink_GetAdditionalSkillRandom",
+        "/Script/Bacchus.BCS_DrinkDataAsset:GetAdditionalSkillRandom",
+        function() end,
+        on_drink_get_additional_skill_random_post
+    )
+    try_hook(
+        "Drink_GetAdditionalSkills",
+        "/Script/Bacchus.BCS_DrinkDataAsset:GetAdditionalSkills",
+        function(self_param)
+            if not in_draw_card_state then return end
+            local drink = unwrap_param(self_param)
+            local drink_id = Helpers.is_valid(drink) and (tonumber(Helpers.safe_get(drink, "DrinkID")) or -1) or -1
+            log(string.format("[DRAW-POOL] Drink::GetAdditionalSkills called (DrinkID=%d)", drink_id))
+        end
+    )
+    try_hook(
+        "DrawCard_Activate",
+        "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_DrawCard.GA_MainGameState_DrawCard_C:K2_ActivateAbility",
+        function()
+            in_draw_card_state = true
+            draw_card_started_at = os.clock()
+            draw_card_random_calls = 0
+            log("[DRAW-POOL] DrawCard::Activate")
+        end
+    )
+    try_hook(
+        "DrawCard_End",
+        "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_DrawCard.GA_MainGameState_DrawCard_C:K2_OnEndAbility",
+        function()
+            in_draw_card_state = false
+        end
+    )
+    try_hook(
+        "DrawCard_OnDrawed",
+        "/Game/Bacchus/Gameplay/MainGame/State/GA_MainGameState_DrawCard.GA_MainGameState_DrawCard_C:On Drawed",
+        function(self_param)
+            local ab = unwrap_param(self_param)
+            local ids = {}
+            if Helpers.is_valid(ab) then
+                local items = Helpers.array_to_table(Helpers.safe_get(ab, "Skill Item Datas"))
+                for _, item in ipairs(items) do
+                    if Helpers.is_valid(item) then
+                        ids[#ids + 1] = tostring(tonumber(Helpers.safe_get(item, "SkillItemID")) or -1)
+                    else
+                        ids[#ids + 1] = "nil"
+                    end
+                end
+            end
+            log(string.format("[DRAW-POOL] DrawCard::OnDrawed randomCalls=%d SkillItemDatas=[%s]",
+                draw_card_random_calls, table.concat(ids, ",")))
+        end
+    )
+end
+
 function CustomCards.init()
     if initialized then return end
     initialized = true
+
+    -- Register Adrenaline into the reusable standard turn-end draw pool
+    CustomCards.register_standard_draw_card({
+        id = Config.SKILL_IDS.ADRENALINE,
+        name = "Adrenaline",
+        weight = Config.ADRENALINE_DRAW_WEIGHT,
+        is_enabled = function() return Config.ADRENALINE_ENABLED == true end,
+        is_unlocked = function(prog)
+            local ok = CustomCards.is_adrenaline_unlocked(prog)
+            return ok == true
+        end,
+        get_asset = function() return adrenaline_asset end,
+    })
+
+    attach_draw_pool_hooks()
 
     try_hook(
         "StatusCheck_OpenStatus",
@@ -1333,6 +1626,13 @@ function CustomCards.init()
     LoopInGameThreadWithDelay(250, function()
         sync_tick = sync_tick + 1
         if Config.ADRENALINE_ENABLED then
+            if not (hooked["Drink_GetAdditionalSkillRandom"]
+                and hooked["Drink_GetAdditionalSkills"]
+                and hooked["DrawCard_Activate"]
+                and hooked["DrawCard_End"]
+                and hooked["DrawCard_OnDrawed"]) then
+                pcall(attach_draw_pool_hooks)
+            end
             if not (adrenaline_asset and Helpers.is_valid(adrenaline_asset)) or (sync_tick % 8 == 0) then
                 pcall(CustomCards.ensure_adrenaline_registered, "poller")
                 pcall(patch_soul_dareka03_description, "poller")
